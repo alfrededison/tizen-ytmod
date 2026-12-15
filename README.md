@@ -121,9 +121,10 @@ This is the same technique as TizenTube's standalone injector (GPL-3.0), rebuilt
 
 ```sh
 npm install
-npm test                      # the launch flow against a fake sdbd / DevTools / npm registry / GitHub, Screen Time's rules,
-                              # the real modules in headless Chrome (skipped without Chrome), built bundle smoke tests
 npm run build                 # dist/ytmod.wgt, or ytmod-unsigned.wgt without certs/
+npm test                      # the launch flow against a fake sdbd / DevTools / npm registry / GitHub, Screen Time's rules,
+                              # the real modules in headless Chrome (skipped without Chrome), and the built
+                              # service bundle (skipped before the first build)
 npm run build:screentime      # only the Screen Time module -> dist/screentime.js
 ```
 

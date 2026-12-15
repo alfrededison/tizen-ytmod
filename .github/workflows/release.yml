@@ -51,17 +51,18 @@ jobs:
           echo "Releasing: ${title:-nothing (build only)}"
 
       - run: npm ci
-      - run: npm test
 
+      # Both are always built, and before the tests: some of them run the
+      # built service bundle and are skipped without it.
       # Unsigned on purpose: a Samsung certificate only works on the TVs it
       # lists, so each user's own Installer (or Apps2Samsung) signs the package.
       - name: Build YT Mod
-        if: steps.app.outputs.app != 'screentime'
         run: npm run build
 
       - name: Build the Screen Time module
-        if: steps.app.outputs.app != 'ytmod'
         run: npm run build:screentime
+
+      - run: npm test
 
       - uses: actions/upload-artifact@v4
         with:
