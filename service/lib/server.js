@@ -12,7 +12,7 @@ var scripts = require('./scripts');
 var modulesLib = require('./modules');
 var createModState = require('./modstate').createModState;
 
-var VERSION = '0.1.2';
+var VERSION = '0.2.0';
 
 function isLocalApp(req) {
     var a = req.socket.remoteAddress;
