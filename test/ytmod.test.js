@@ -1,0 +1,886 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert');
+const http = require('http');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const zlib = require('zlib');
+const crypto = require('crypto');
+const { spawn } = require('child_process');
+const { WebSocketServer } = require('ws');
+const https = require('https');
+const forge = require('node-forge');
+const { startFakeSdbd } = require('@tizen-toolbox/sdb-core/fake-sdbd');
+const fetchLite = require('@tizen-toolbox/fetch-lite');
+const cdp = require('../service/lib/cdp');
+const scripts = require('../service/lib/scripts');
+const storeLib = require('../service/lib/store');
+const modulesLib = require('../service/lib/modules');
+const { createModState } = require('../service/lib/modstate');
+const { core: screenTimeCore } = require('../modules/screentime/src/core.js');
+const { createInjector } = require('../service/lib/injector');
+const { createServer } = require('../service/lib/server');
+
+const YT = 'https://www.youtube.com';
+
+// ---- fakes -------------------------------------------------------------------
+
+// A DevTools endpoint: /json/list + a WebSocket that answers every command,
+// and fires executionContextCreated for YouTube after Page.navigate.
+// failKeys: module state keys (window.__ytmodState_<id>) that report an error.
+// dirty: what Screen Time's takeDirty() answers, one entry per call, then null.
+function startFakeDevtools({ evaluateThrows = false, failKeys = [], dirty = [] } = {}) {
+    const calls = [];
+    const server = http.createServer((req, res) => {
+        if (req.url === '/json/list' || req.url === '/json') {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            // Deliberately unreachable host in the URL: the client must rewrite it.
+            return res.end(JSON.stringify([
+                { type: 'service_worker', webSocketDebuggerUrl: 'ws://inspector.invalid:1/devtools/sw' },
+                { type: 'page', url: 'file:///ui/index.html', webSocketDebuggerUrl: 'ws://inspector.invalid:1/devtools/page/1' }
+            ]));
+        }
+        res.writeHead(404);
+        res.end();
+    });
+    const wss = new WebSocketServer({ server });
+    wss.on('connection', (ws, req) => {
+        calls.push({ method: '(connect)', params: { path: req.url } });
+        ws.on('message', (data) => {
+            const msg = JSON.parse(String(data));
+            calls.push(msg);
+            let result = {};
+            const poll = msg.method === 'Runtime.evaluate' && /^window\.(__ytmodState\w*)\?/.exec(msg.params.expression);
+            if (poll) {
+                // Poll for a wrapped script's outcome.
+                const failed = poll[1] === '__ytmodState' ? evaluateThrows : failKeys.includes(poll[1]);
+                const outcome = failed ? { status: 'error', error: 'TypeError: boom\n    at x (y.js:1:2)' } : { status: 'ok' };
+                result = { result: { type: 'string', value: JSON.stringify(outcome) } };
+            } else if (msg.method === 'Runtime.evaluate' && /^window\.__ytmodScreenTime\?/.test(msg.params.expression)) {
+                const next = dirty.shift();
+                result = { result: next === undefined ? { type: 'object', subtype: 'null', value: null } : { type: 'string', value: next } };
+            }
+            ws.send(JSON.stringify({ id: msg.id, result }));
+            if (msg.method === 'Page.navigate') {
+                const ev = (ctx) => ws.send(JSON.stringify({ method: 'Runtime.executionContextCreated', params: { context: ctx } }));
+                setTimeout(() => {
+                    ev({ id: 7, origin: 'https://ads.example', auxData: { isDefault: true } });
+                    ev({ id: 8, origin: YT, auxData: { isDefault: false } });
+                    ev({ id: 9, origin: YT, auxData: { isDefault: true, frameId: 'main' } });
+                }, 20);
+            }
+        });
+    });
+    return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({
+        port: server.address().port,
+        calls,
+        closeClients: () => wss.clients.forEach((c) => c.terminate()),
+        close: () => new Promise((r) => { wss.clients.forEach((c) => c.terminate()); wss.close(); server.close(r); })
+    })));
+}
+
+function startFakeDevApi(device) {
+    const server = http.createServer((req, res) => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ device }));
+    });
+    return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({
+        url: `http://127.0.0.1:${server.address().port}/api/v2/`,
+        close: () => new Promise((r) => server.close(r))
+    })));
+}
+
+// Builds a .tgz with the given { path: content } files (ustar headers).
+function makeTgz(files) {
+    const blocks = [];
+    for (const [name, content] of Object.entries(files)) {
+        const data = Buffer.from(content);
+        const h = Buffer.alloc(512);
+        h.write(name, 0, 100);
+        h.write('0000644\0', 100);
+        h.write('0000000\0', 108);
+        h.write('0000000\0', 116);
+        h.write(data.length.toString(8).padStart(11, '0') + '\0', 124);
+        h.write('00000000000\0', 136);
+        h.write('        ', 148);
+        h.write('0', 156);
+        h.write('ustar\0', 257);
+        h.write('00', 263);
+        let sum = 0;
+        for (const b of h) sum += b;
+        h.write(sum.toString(8).padStart(6, '0') + '\0 ', 148);
+        blocks.push(h, data, Buffer.alloc((512 - (data.length % 512)) % 512));
+    }
+    blocks.push(Buffer.alloc(1024));
+    return zlib.gzipSync(Buffer.concat(blocks));
+}
+
+function startFakeRegistry(versions) {
+    // versions: { '1.15.1': 'code', ... }; latest = highest
+    const names = Object.keys(versions);
+    const latest = names.sort(scripts.compareVersions)[names.length - 1];
+    const tgzs = {};
+    for (const v of names) tgzs[v] = makeTgz({ 'package/package.json': '{}', 'package/dist/userScript.js': versions[v] });
+    const hits = [];
+    const server = http.createServer((req, res) => {
+        hits.push(req.url);
+        const base = `http://127.0.0.1:${server.address().port}`;
+        const doc = (v) => ({ name: '@foxreis/tizentube', version: v, dist: { tarball: `${base}/tgz/${v}.tgz`, integrity: 'sha512-' + crypto.createHash('sha512').update(tgzs[v]).digest('base64') } });
+        let m;
+        res.setHeader('Content-Type', 'application/json');
+        if (req.url === '/@foxreis%2Ftizentube') {
+            const vs = {};
+            for (const v of names) vs[v] = doc(v);
+            vs['2.0.0-beta1'] = doc(latest);
+            return res.end(JSON.stringify({ 'dist-tags': { latest }, versions: vs }));
+        }
+        if ((m = /^\/@foxreis%2Ftizentube\/(latest|[\d.]+)$/.exec(req.url))) {
+            const v = m[1] === 'latest' ? latest : m[1];
+            if (!tgzs[v]) { res.statusCode = 404; return res.end('{}'); }
+            return res.end(JSON.stringify(doc(v)));
+        }
+        if ((m = /^\/tgz\/([\d.]+)\.tgz$/.exec(req.url))) {
+            res.setHeader('Content-Type', 'application/octet-stream');
+            return res.end(tgzs[m[1]]);
+        }
+        res.statusCode = 404;
+        res.end('{}');
+    });
+    return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({
+        url: `http://127.0.0.1:${server.address().port}`,
+        hits,
+        close: () => new Promise((r) => server.close(r))
+    })));
+}
+
+// GitHub's releases API for this repo: one Screen Time release per version
+// (plus releases that must be ignored), and the assets themselves.
+function startFakeGitHub(versions, { badDigest = false } = {}) {
+    const hits = [];
+    const sha = (code) => crypto.createHash('sha256').update(code).digest('hex');
+    const server = http.createServer((req, res) => {
+        hits.push(req.url);
+        const base = `http://127.0.0.1:${server.address().port}`;
+        let m;
+        if (req.url === '/repos/alfrededison/tizen-ytmod/releases?per_page=100') {
+            const asset = (v, code) => ({ name: 'screentime.js', browser_download_url: `${base}/dl/${v}`, digest: 'sha256:' + (badDigest ? sha('other') : sha(code)) });
+            const releases = [
+                { tag_name: 'v1.2.0', assets: [{ name: 'installer-unsigned.wgt', browser_download_url: `${base}/nope` }] },
+                { tag_name: 'screentime-v9.9.9', draft: true, assets: [asset('9.9.9', 'draft()')] },
+                { tag_name: 'screentime-v8.8.8', assets: [{ name: 'notes.txt', browser_download_url: `${base}/nope` }] }
+            ].concat(Object.keys(versions).map((v) => ({ tag_name: 'screentime-v' + v, assets: [asset(v, versions[v])] })));
+            res.setHeader('Content-Type', 'application/json');
+            return res.end(JSON.stringify(releases));
+        }
+        if ((m = /^\/dl\/([\d.]+)$/.exec(req.url)) && versions[m[1]]) return res.end(versions[m[1]]);
+        res.statusCode = 404;
+        res.end('{}');
+    });
+    return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({
+        url: `http://127.0.0.1:${server.address().port}`,
+        hits,
+        close: () => new Promise((r) => server.close(r))
+    })));
+}
+
+// A web server with custom module files: { '/a.js': 'code' }.
+function startFakeSite(files) {
+    const server = http.createServer((req, res) => {
+        if (files[req.url] === undefined) { res.statusCode = 404; return res.end('not found'); }
+        res.end(files[req.url]);
+    });
+    return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({
+        url: `http://127.0.0.1:${server.address().port}`,
+        files,
+        close: () => new Promise((r) => server.close(r))
+    })));
+}
+
+// The same over HTTPS with a certificate nobody signed. `redirects` maps a
+// path to the address it redirects to.
+function startSelfSignedSite(files, redirects = {}) {
+    const keys = forge.pki.rsa.generateKeyPair(2048);
+    const cert = forge.pki.createCertificate();
+    cert.publicKey = keys.publicKey;
+    cert.serialNumber = '01';
+    cert.validity.notBefore = new Date(Date.now() - 86400000);
+    cert.validity.notAfter = new Date(Date.now() + 86400000);
+    const name = [{ name: 'commonName', value: 'localhost' }];
+    cert.setSubject(name);
+    cert.setIssuer(name);
+    cert.setExtensions([{ name: 'subjectAltName', altNames: [{ type: 2, value: 'localhost' }, { type: 7, ip: '127.0.0.1' }] }]);
+    cert.sign(keys.privateKey, forge.md.sha256.create());
+    const pem = forge.pki.certificateToPem(cert);
+    const hits = [];
+    const server = https.createServer({ key: forge.pki.privateKeyToPem(keys.privateKey), cert: pem }, (req, res) => {
+        hits.push(req.url);
+        if (redirects[req.url]) { res.writeHead(302, { Location: redirects[req.url] }); return res.end(); }
+        if (files[req.url] === undefined) { res.statusCode = 404; return res.end('not found'); }
+        res.end(files[req.url]);
+    });
+    return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({
+        url: `https://localhost:${server.address().port}`,
+        pem,
+        hits,
+        close: () => new Promise((r) => { server.close(r); server.closeAllConnections && server.closeAllConnections(); })
+    })));
+}
+
+function tmpDir() { return fs.mkdtempSync(path.join(os.tmpdir(), 'ytmod-')); }
+
+const DEFAULT_MODULES = { screentime: { source: 'bundled', version: 'latest' }, custom: [] };
+
+function addScreenTime(bundledDir, version, code) {
+    fs.writeFileSync(path.join(bundledDir, 'screentime.js'), code);
+    fs.writeFileSync(path.join(bundledDir, 'screentime.meta.json'), JSON.stringify({ version }));
+    return bundledDir;
+}
+
+// A Screen Time state with the parent PIN set.
+function stateWithPin(pin, extra = {}) {
+    const salt = 'abcdef0123456789';
+    return Object.assign({ v: 1, savedAt: 1000, pin: { scheme: 1, salt, hash: screenTimeCore.hashPin(pin, salt) } }, extra);
+}
+
+function makeBundledDir(version = '9.9.9', code = 'window.__tt = "bundled"; /* ' + 'x'.repeat(2000) + ' */') {
+    const dir = tmpDir();
+    fs.writeFileSync(path.join(dir, 'tizentube.js'), code);
+    fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({ version }));
+    return dir;
+}
+
+const fakeTv = (launched = []) => ({
+    uiAppId: () => 'TboxYtMod1.YouTube',
+    packageId: () => 'TboxYtMod1',
+    platformVersion: () => '6.5',
+    waitUntilClosed: () => Promise.resolve(true),
+    launch: (id) => { launched.push(id); return Promise.resolve(); }
+});
+
+function waitFor(fn, ms = 5000) {
+    const end = Date.now() + ms;
+    return new Promise((resolve, reject) => {
+        (function poll() {
+            let v;
+            try { v = fn(); } catch (e) { /* retry */ }
+            if (v) return resolve(v);
+            if (Date.now() > end) return reject(new Error('waitFor timed out'));
+            setTimeout(poll, 20);
+        })();
+    });
+}
+
+function withEnv(t, vars) {
+    const old = {};
+    for (const k of Object.keys(vars)) { old[k] = process.env[k]; process.env[k] = vars[k]; }
+    t.after(() => { for (const k of Object.keys(vars)) { if (old[k] === undefined) delete process.env[k]; else process.env[k] = old[k]; } });
+}
+
+// ---- cdp ---------------------------------------------------------------------
+
+test('findTarget picks the page target and rewrites its WebSocket host', async (t) => {
+    const dt = await startFakeDevtools();
+    t.after(() => dt.close());
+    const found = await cdp.findTarget(['10.255.255.1', '127.0.0.1'].reverse(), dt.port, { timeoutMs: 3000 });
+    assert.strictEqual(found.host, '127.0.0.1');
+    assert.strictEqual(found.wsUrl, `ws://127.0.0.1:${dt.port}/devtools/page/1`);
+});
+
+test('findTarget gives a clear error when nothing answers', async () => {
+    await assert.rejects(cdp.findTarget(['127.0.0.1'], 1, { timeoutMs: 300, intervalMs: 50 }), { code: 'ENOTARGET' });
+});
+
+test('CdpClient sends commands and receives events', async (t) => {
+    const dt = await startFakeDevtools();
+    t.after(() => dt.close());
+    const c = new cdp.CdpClient(`ws://127.0.0.1:${dt.port}/devtools/page/1`);
+    await c.connect();
+    const created = [];
+    c.on('Runtime.executionContextCreated', (p) => created.push(p.context.id));
+    await c.send('Page.navigate', { url: YT + '/tv' });
+    await waitFor(() => created.length === 3);
+    assert.deepStrictEqual(created, [7, 8, 9]);
+    c.close();
+});
+
+// ---- scripts -----------------------------------------------------------------
+
+test('tar extraction finds dist/userScript.js', () => {
+    const tgz = makeTgz({ 'package/package.json': '{}', 'package/dist/userScript.js': 'hello()' });
+    assert.strictEqual(scripts.extractFromTgz(tgz, 'package/dist/userScript.js').toString(), 'hello()');
+    assert.strictEqual(scripts.extractFromTgz(tgz, 'package/missing.js'), null);
+});
+
+test('npm source downloads, verifies and caches; offline falls back to cache then bundled', async (t) => {
+    const reg = await startFakeRegistry({ '1.15.1': 'v1151()', '1.15.2': 'v1152()' });
+    t.after(() => reg.close());
+    withEnv(t, { TBOX_NPM_REGISTRY: reg.url });
+    const cacheDir = path.join(tmpDir(), 'userscripts');
+    const ctx = { bundledDir: makeBundledDir('1.0.0'), cacheDir };
+
+    const latest = await scripts.resolveScript({ source: 'npm', version: 'latest' }, ctx);
+    assert.strictEqual(latest.code, 'v1152()');
+    assert.strictEqual(latest.from, 'npm');
+    const pinned = await scripts.resolveScript({ source: 'npm', version: '1.15.1' }, ctx);
+    assert.strictEqual(pinned.code, 'v1151()');
+    const again = await scripts.resolveScript({ source: 'npm', version: '1.15.1' }, ctx);
+    assert.strictEqual(again.from, 'cache');
+
+    const list = await scripts.listVersions();
+    assert.deepStrictEqual(list, { latest: '1.15.2', versions: ['1.15.2', '1.15.1'] });
+
+    process.env.TBOX_NPM_REGISTRY = 'http://127.0.0.1:1';
+    const offlineLatest = await scripts.resolveScript({ source: 'npm', version: 'latest' }, ctx);
+    assert.strictEqual(offlineLatest.code, 'v1152()');
+    assert.match(offlineLatest.warning, /cached 1\.15\.2/);
+    const offlineUnknown = await scripts.resolveScript({ source: 'npm', version: '1.0.5' }, ctx);
+    assert.strictEqual(offlineUnknown.from, 'bundled');
+    assert.match(offlineUnknown.warning, /bundled 1\.0\.0/);
+});
+
+test('settings store sanitizes and persists; Screen Time is on by default', () => {
+    const dir = tmpDir();
+    const s = storeLib.createStore(dir);
+    assert.deepStrictEqual(s.get(), { source: 'bundled', version: 'latest', modules: DEFAULT_MODULES });
+    s.set({ source: 'npm', version: '1.15.1', evil: '$(x)' });
+    assert.deepStrictEqual(storeLib.createStore(dir).get(), { source: 'npm', version: '1.15.1', modules: DEFAULT_MODULES });
+    assert.deepStrictEqual(s.set({ source: 'url', version: '../../x' }), { source: 'bundled', version: 'latest', modules: DEFAULT_MODULES });
+});
+
+test('settings store: modules are sanitized and saved apart from the TizenTube source', () => {
+    const dir = tmpDir();
+    const s = storeLib.createStore(dir);
+    s.set({ source: 'npm', version: '1.15.1' });
+    const saved = s.set({
+        modules: {
+            screentime: { source: 'github', version: '0.2.0' },
+            custom: [{ url: 'https://a.example/x.js' }, { url: 'http://insecure.example/x.js' }, { url: 'https://a.example/x.js' },
+                { url: 'javascript:alert(1)' }, { url: 'https://b.example/y.js', enabled: false }, null]
+        }
+    });
+    assert.strictEqual(saved.source, 'npm', 'saving modules leaves the TizenTube source alone');
+    assert.deepStrictEqual(saved.modules.screentime, { source: 'github', version: '0.2.0' });
+    assert.deepStrictEqual(saved.modules.custom.map((c) => [c.url, c.enabled]), [['https://a.example/x.js', true], ['https://b.example/y.js', false]]);
+    assert.match(saved.modules.custom[0].id, /^m[0-9a-f]{10}$/);
+
+    assert.deepStrictEqual(s.set({ source: 'bundled', version: 'latest' }).modules, saved.modules, 'and the other way round');
+    assert.deepStrictEqual(storeLib.createStore(dir).get(), s.get());
+    assert.deepStrictEqual(s.set({ modules: { screentime: { source: 'nonsense', version: '../x' } } }).modules, DEFAULT_MODULES);
+
+    const many = [];
+    for (let i = 0; i < 15; i++) many.push({ url: `https://a.example/${i}.js` });
+    assert.strictEqual(s.set({ modules: { custom: many } }).modules.custom.length, modulesLib.MAX_CUSTOM);
+});
+
+// ---- modules -------------------------------------------------------------------
+
+test('Screen Time source: off, bundled, GitHub latest and pinned, cache, and fallbacks that never end at "off"', async (t) => {
+    const gh = await startFakeGitHub({ '0.1.0': 'st010()', '0.2.0': 'st020()', '0.10.0': 'st0100()' });
+    t.after(() => gh.close());
+    withEnv(t, { TBOX_GITHUB_API: gh.url });
+    const cacheDir = path.join(tmpDir(), 'userscripts');
+    const ctx = { bundledDir: addScreenTime(makeBundledDir(), '0.1.0', 'bundled()'), cacheDir };
+
+    assert.strictEqual(await modulesLib.resolveScreenTime({ source: 'off', version: 'latest' }, ctx), null);
+    const bundled = await modulesLib.resolveScreenTime({ source: 'bundled', version: 'latest' }, ctx);
+    assert.deepStrictEqual([bundled.id, bundled.code, bundled.label, bundled.warning], ['screentime', 'bundled()', 'Screen Time 0.1.0 (bundled)', null]);
+    assert.strictEqual(gh.hits.length, 0, 'neither asks GitHub');
+
+    assert.deepStrictEqual(await modulesLib.listVersions(), { latest: '0.10.0', versions: ['0.10.0', '0.2.0', '0.1.0'] });
+    const latest = await modulesLib.resolveScreenTime({ source: 'github', version: 'latest' }, ctx);
+    assert.deepStrictEqual([latest.code, latest.from, latest.version], ['st0100()', 'github', '0.10.0']);
+    const pinned = await modulesLib.resolveScreenTime({ source: 'github', version: '0.2.0' }, ctx);
+    assert.strictEqual(pinned.code, 'st020()');
+
+    const before = gh.hits.length;
+    const again = await modulesLib.resolveScreenTime({ source: 'github', version: '0.2.0' }, ctx);
+    assert.deepStrictEqual([again.code, again.from], ['st020()', 'cache']);
+    assert.strictEqual(gh.hits.length, before, 'a pinned version that is cached needs no network');
+    const unknown = await modulesLib.resolveScreenTime({ source: 'github', version: '7.7.7' }, ctx);
+    assert.strictEqual(unknown.code, 'bundled()');
+    assert.match(unknown.warning, /version 7\.7\.7 is not released.*using the bundled 0\.1\.0/);
+
+    process.env.TBOX_GITHUB_API = 'http://127.0.0.1:1';
+    const offlineLatest = await modulesLib.resolveScreenTime({ source: 'github', version: 'latest' }, ctx);
+    assert.strictEqual(offlineLatest.code, 'st0100()');
+    assert.match(offlineLatest.warning, /using the cached 0\.10\.0/);
+    const offlinePinned = await modulesLib.resolveScreenTime({ source: 'github', version: '0.3.0' }, ctx);
+    assert.strictEqual(offlinePinned.code, 'bundled()');
+    assert.match(offlinePinned.warning, /using the bundled 0\.1\.0/);
+
+    const bare = await modulesLib.resolveScreenTime({ source: 'github', version: 'latest' }, { bundledDir: makeBundledDir(), cacheDir: null });
+    assert.strictEqual(bare.code, null);
+    assert.match(bare.warning, /no bundled Screen Time/);
+});
+
+test('Screen Time from GitHub is refused when it does not match the published digest', async (t) => {
+    const gh = await startFakeGitHub({ '0.2.0': 'tampered()' }, { badDigest: true });
+    t.after(() => gh.close());
+    withEnv(t, { TBOX_GITHUB_API: gh.url });
+    const cacheDir = path.join(tmpDir(), 'userscripts');
+    const r = await modulesLib.resolveScreenTime({ source: 'github', version: 'latest' }, { bundledDir: addScreenTime(makeBundledDir(), '0.1.0', 'bundled()'), cacheDir });
+    assert.strictEqual(r.code, 'bundled()');
+    assert.match(r.warning, /integrity check failed/);
+    assert.ok(!fs.existsSync(path.join(cacheDir, 'screentime-0.2.0.js')), 'and it is not cached');
+});
+
+test('custom modules: https only, fetched on every launch, saved copy when offline, skipped when never loaded', async (t) => {
+    for (const bad of ['', 'x.js', 'http://a.example/x.js', 'ftp://a.example/x.js', 'https://', 'https://a.example/x y.js', 'javascript:alert(1)', 'https://' + 'a'.repeat(500), null, 5]) {
+        assert.throws(() => modulesLib.validateUrl(bad), { status: 400 }, String(bad));
+    }
+    assert.strictEqual(modulesLib.validateUrl('  https://a.example/dir/mod.js?x=1 '), 'https://a.example/dir/mod.js?x=1');
+    assert.strictEqual(modulesLib.displayName('https://a.example/dir/mod.js?x=1'), 'mod.js · a.example');
+
+    withEnv(t, { TBOX_ALLOW_HTTP_MODULES: '1' });
+    const site = await startFakeSite({ '/a.js': 'a1()', '/page.js': '<!DOCTYPE html><html></html>', '/empty.js': '  ', '/big.js': 'x'.repeat(5 * 1024 * 1024 + 10) });
+    const ctx = { cacheDir: path.join(tmpDir(), 'userscripts') };
+    const entry = (p) => ({ id: modulesLib.customId(site.url + p), url: site.url + p, enabled: true });
+
+    assert.strictEqual(await modulesLib.fetchCustom(site.url + '/a.js', ctx), 'a1()');
+    await assert.rejects(modulesLib.fetchCustom(site.url + '/page.js', ctx), /web page, not a script/);
+    await assert.rejects(modulesLib.fetchCustom(site.url + '/empty.js', ctx), /empty/);
+    await assert.rejects(modulesLib.fetchCustom(site.url + '/big.js', ctx), /larger than/);
+    await assert.rejects(modulesLib.fetchCustom(site.url + '/missing.js', ctx), /HTTP 404/);
+
+    site.files['/a.js'] = 'a2()';
+    const list = await modulesLib.resolveModules({ screentime: { source: 'off' }, custom: [entry('/a.js'), Object.assign(entry('/page.js'), { enabled: false }), entry('/missing.js')] }, ctx);
+    assert.deepStrictEqual(list.map((m) => m.code), ['a2()', null], 'an edit arrives on the next launch; a disabled module is not even fetched');
+    assert.match(list[1].warning, /Could not download missing\.js · 127\.0\.0\.1:\d+ \(HTTP 404.*\); skipped/);
+
+    await site.close();
+    const offline = await modulesLib.resolveModules({ screentime: { source: 'off' }, custom: [entry('/a.js')] }, ctx);
+    assert.strictEqual(offline[0].code, 'a2()');
+    assert.match(offline[0].warning, /using the saved copy/);
+    modulesLib.forgetCustom(ctx.cacheDir, entry('/a.js').id);
+    assert.strictEqual((await modulesLib.resolveModules({ screentime: { source: 'off' }, custom: [entry('/a.js')] }, ctx))[0].code, null);
+});
+
+test('modules are never fetched over a connection whose certificate cannot be checked', async (t) => {
+    const plain = await startFakeSite({ '/mod.js': 'plain()' });
+    const site = await startSelfSignedSite({
+        '/mod.js': 'tampered()',
+        '/repos/alfrededison/tizen-ytmod/releases?per_page=100': JSON.stringify([{ tag_name: 'screentime-v9.0.0', assets: [{ name: 'screentime.js', browser_download_url: 'https://localhost:1/x' }] }])
+    }, { '/down.js': plain.url + '/mod.js' });
+    t.after(() => Promise.all([site.close(), plain.close()]));
+    const warnings = [];
+    const cacheDir = path.join(tmpDir(), 'userscripts');
+    const ctx = { bundledDir: addScreenTime(makeBundledDir(), '0.1.0', 'bundled()'), cacheDir, log: (m) => warnings.push(m) };
+
+    // What the TizenTube download and the Installer do for TVs with old root
+    // certificates: say so and go on. Fine there, the content is verified.
+    assert.strictEqual((await fetchLite.download(site.url + '/mod.js', {}, (m) => warnings.push(m))).toString(), 'tampered()');
+    assert.match(warnings.join('\n'), /without verification/i);
+    await assert.rejects(fetchLite.download(site.url + '/mod.js', { strictTls: true }), /self.signed|certificate/i);
+
+    await assert.rejects(modulesLib.fetchCustom(site.url + '/mod.js', ctx), /self.signed|certificate/i);
+    const entry = { id: modulesLib.customId(site.url + '/mod.js'), url: site.url + '/mod.js', enabled: true };
+    withEnv(t, { TBOX_GITHUB_API: site.url });
+    await assert.rejects(modulesLib.listVersions(), /self.signed|certificate/i);
+    const list = await modulesLib.resolveModules({ screentime: { source: 'github', version: 'latest' }, custom: [entry] }, ctx);
+    assert.deepStrictEqual(list.map((m) => m.code), ['bundled()', null]);
+    assert.match(list[0].warning, /certificate.*using the bundled 0\.1\.0/i);
+    assert.match(list[1].warning, /certificate.*skipped/i);
+    assert.ok(!fs.existsSync(cacheDir) || fs.readdirSync(cacheDir).length === 0, 'nothing from that server was kept');
+
+    // With the certificate trusted, the same downloads work, but a hop from
+    // https down to http does not.
+    const before = https.globalAgent.options.ca;
+    https.globalAgent.options.ca = [site.pem];
+    t.after(() => { https.globalAgent.options.ca = before; });
+    assert.strictEqual(await modulesLib.fetchCustom(site.url + '/mod.js', ctx), 'tampered()');
+    await assert.rejects(modulesLib.fetchCustom(site.url + '/down.js', ctx), /redirect from https to http:/);
+    assert.strictEqual((await fetchLite.download(site.url + '/down.js', {})).toString(), 'plain()', 'other downloads may still follow it');
+});
+
+test('one module that cannot even be read from disk does not take the others, or Screen Time, with it', async (t) => {
+    withEnv(t, { TBOX_ALLOW_HTTP_MODULES: '1', TBOX_GITHUB_API: 'http://127.0.0.1:1' });
+    const site = await startFakeSite({ '/ok.js': 'ok()' });
+    t.after(() => site.close());
+    const cacheDir = path.join(tmpDir(), 'userscripts');
+    const ctx = { bundledDir: addScreenTime(makeBundledDir(), '0.1.0', 'bundled()'), cacheDir };
+    const entry = (url) => ({ id: modulesLib.customId(url), url, enabled: true });
+    const gone = entry('http://127.0.0.1:1/gone.js');
+    // Cache entries that exist but cannot be read as files.
+    fs.mkdirSync(path.join(cacheDir, 'screentime-0.2.0.js'), { recursive: true });
+    fs.mkdirSync(path.join(cacheDir, 'custom-' + gone.id + '.js'));
+
+    const list = await modulesLib.resolveModules({ screentime: { source: 'github', version: '0.2.0' }, custom: [gone, entry(site.url + '/ok.js')] }, ctx);
+    assert.deepStrictEqual(list.map((m) => m.code), ['bundled()', null, 'ok()']);
+    assert.match(list[0].warning, /could not be loaded as configured \(EISDIR.*using the bundled 0\.1\.0/);
+    assert.match(list[1].warning, /Could not load gone\.js.*EISDIR.*skipped/);
+    const latest = await modulesLib.resolveScreenTime({ source: 'github', version: 'latest' }, ctx);
+    assert.strictEqual(latest.code, 'bundled()', 'the newest cached version being unreadable ends at the bundled copy too');
+});
+
+test('module state: stored as the page gave it, garbage refused, PIN checked with a lockout', () => {
+    const dir = tmpDir();
+    let now = 1000;
+    const ms = createModState(dir, { now: () => now });
+    assert.strictEqual(ms.get(), null);
+    assert.strictEqual(ms.hasPin(), false);
+    assert.deepStrictEqual(ms.verifyPin('0000'), { ok: true }, 'no PIN, nothing to check');
+
+    const state = stateWithPin('4321', { usedSec: 99 });
+    assert.strictEqual(ms.save(JSON.stringify(state)), true);
+    for (const bad of ['{nope', '[1]', 'null', '"text"', 5, undefined, JSON.stringify({ x: 'y'.repeat(70000) })]) {
+        assert.strictEqual(ms.save(bad), false, String(bad).slice(0, 20));
+    }
+    assert.deepStrictEqual(createModState(dir).get(), state, 'a refused save leaves the stored state alone');
+    assert.strictEqual(ms.hasPin(), true);
+
+    assert.deepStrictEqual(ms.verifyPin('4321'), { ok: true });
+    for (const wrong of ['0000', undefined, '43210', 'abcd']) assert.strictEqual(ms.verifyPin(wrong).status, 403, String(wrong));
+    assert.strictEqual(ms.verifyPin('0000').status, 429, 'the fifth wrong PIN locks');
+    assert.strictEqual(ms.verifyPin('4321').status, 429, 'the right one waits too');
+    now += 60000;
+    assert.deepStrictEqual(ms.verifyPin('4321'), { ok: true });
+    assert.strictEqual(createModState(null).save(JSON.stringify(state)), true, 'works without a data folder');
+});
+
+test('module state: wrong PINs and the lockout are remembered across a service restart', () => {
+    const dir = tmpDir();
+    let now = Date.UTC(2026, 11, 15, 10);
+    const start = () => createModState(dir, { now: () => now });
+    let ms = start();
+    ms.save(JSON.stringify(stateWithPin('4321')));
+    for (let i = 0; i < 3; i++) assert.strictEqual(ms.verifyPin('0000').status, 403);
+    ms = start();
+    assert.match(ms.verifyPin('0000').error, /1 tries left/);
+    assert.strictEqual(start().verifyPin('0000').status, 429, 'the fifth wrong PIN, counted over three runs');
+    now += 30000;
+    assert.match(start().verifyPin('4321').error, /Try again in 30 s/);
+    // The page saving its state does not clear our count.
+    ms = start();
+    ms.save(JSON.stringify(stateWithPin('4321', { savedAt: 2000 })));
+    assert.strictEqual(start().verifyPin('4321').status, 429);
+    // A clock set back does not make the wait longer than a minute.
+    now -= 86400000;
+    assert.match(start().verifyPin('4321').error, /Try again in 60 s/);
+    now += 60000;
+    assert.deepStrictEqual(start().verifyPin('4321'), { ok: true });
+    assert.strictEqual(start().verifyPin('0000').error, 'Wrong PIN. 4 tries left.', 'the right PIN cleared the count');
+    fs.writeFileSync(path.join(dir, 'screentime-pinlock.json'), '{broken');
+    assert.deepStrictEqual(start().verifyPin('4321'), { ok: true }, 'an unreadable count starts again');
+});
+
+// ---- injector ------------------------------------------------------------------
+
+async function setupFlow(t, { device, devtools, store, modState, bundledDir, syncMs } = {}) {
+    const dt = await startFakeDevtools(devtools || {});
+    const sdbd = await startFakeSdbd([[/^0 debug TboxYtMod1\.YouTube$/, `... successfully launched pid = 4242 with debug 1 port: ${dt.port}\n`]], { keepOpen: true });
+    const devApi = await startFakeDevApi(device || { developerMode: '1', developerIP: '127.0.0.1', ip: '127.0.0.1' });
+    const launched = [];
+    const inj = createInjector({
+        tv: fakeTv(launched),
+        store: store || storeLib.createStore(tmpDir()),
+        modState,
+        bundledDir: bundledDir || makeBundledDir('1.15.2'),
+        sdb: { port: sdbd.port },
+        devInfo: { url: devApi.url },
+        youtubeUrl: YT + '/tv',
+        devtoolsTimeoutMs: 3000,
+        syncMs,
+        quiet: true
+    });
+    t.after(async () => { inj.reset(); await dt.close(); await sdbd.close(); await devApi.close(); });
+    return { dt, sdbd, inj, launched };
+}
+
+// Runtime.evaluate calls that inject a script (not the outcome polls or toasts).
+const injections = (dt) => dt.calls.filter((c) => c.method === 'Runtime.evaluate' && /return "scheduled";\}\)\(\)$/.test(c.params.expression));
+
+test('full flow: dev mode -> script -> debug relaunch -> DevTools -> YouTube -> inject once in the main frame', async (t) => {
+    const { dt, sdbd, inj } = await setupFlow(t);
+    await inj.prepare();
+    assert.strictEqual(inj.state.phase, 'handover');
+    await inj.launchDebug();
+    await waitFor(() => inj.state.phase === 'running');
+
+    assert.deepStrictEqual(sdbd.commands, ['shell:0 debug TboxYtMod1.YouTube']);
+    const methods = dt.calls.map((c) => c.method);
+    assert.deepStrictEqual(methods.slice(0, 5), ['(connect)', 'Runtime.enable', 'Page.enable', 'Page.setBypassCSP', 'Page.navigate']);
+    assert.strictEqual(dt.calls[4].params.url, YT + '/tv');
+    const evals = dt.calls.filter((c) => c.method === 'Runtime.evaluate');
+    assert.strictEqual(evals[0].params.contextId, 9, 'only the YouTube main-frame context gets the script');
+    assert.match(evals[0].params.expression, /window\.__tt = "bundled"/);
+    assert.match(evals[0].params.expression, /if\(document\.body\)run\(\)/, 'the script waits for <body>');
+    assert.ok(evals.some((e) => /__ytmodState\?JSON/.test(e.params.expression)), 'the outcome is polled');
+    await waitFor(() => dt.calls.some((c) => c.method === 'Runtime.evaluate' && /YT Mod: TizenTube 1\.15\.2 \(bundled\)/.test(c.params.expression)));
+    assert.deepStrictEqual(inj.state.steps.map((s) => s.status), ['ok', 'ok', 'ok', 'ok', 'ok', 'ok']);
+
+    // YouTube exits -> DevTools closes -> idle again.
+    dt.closeClients();
+    await waitFor(() => inj.state.phase === 'idle');
+});
+
+test('wrong Developer Mode host fails before the UI exits', async (t) => {
+    const { inj, sdbd } = await setupFlow(t, { device: { developerMode: '1', developerIP: '192.168.1.5', ip: '192.168.1.20' } });
+    await assert.rejects(inj.prepare(), /127\.0\.0\.1/);
+    assert.strictEqual(inj.state.phase, 'error');
+    assert.strictEqual(inj.state.steps[0].status, 'fail');
+    assert.strictEqual(sdbd.commands.length, 0);
+});
+
+test('an unexpected failure while preparing is recorded as an error and does not block the next launch', async (t) => {
+    const real = storeLib.createStore(tmpDir());
+    let broken = true;
+    const store = Object.assign({}, real, { get: () => { if (broken) throw new Error('settings exploded'); return real.get(); } });
+    const { inj } = await setupFlow(t, { store });
+    await assert.rejects(inj.prepare(), /settings exploded/);
+    assert.deepStrictEqual([inj.state.phase, inj.state.error], ['error', 'settings exploded']);
+    broken = false;
+    assert.strictEqual((await inj.prepare()).phase, 'handover', 'not "Already starting"');
+});
+
+test('a throwing userscript is reported and a red toast is shown', async (t) => {
+    const { dt, inj } = await setupFlow(t, { devtools: { evaluateThrows: true } });
+    await inj.prepare();
+    await inj.launchDebug();
+    await waitFor(() => inj.state.phase === 'error');
+    assert.match(inj.state.error, /Userscript threw: TypeError: boom/);
+    await waitFor(() => dt.calls.some((c) => c.method === 'Runtime.evaluate' && /#b8352e/.test(c.params.expression)));
+});
+
+test('a failed debug launch brings the UI back to show the error', async (t) => {
+    const { inj, launched, sdbd } = await setupFlow(t);
+    await sdbd.close();
+    await inj.prepare();
+    await assert.rejects(inj.launchDebug());
+    assert.strictEqual(inj.state.steps.find((s) => s.key === 'debug').status, 'fail');
+    assert.deepStrictEqual(launched, ['TboxYtMod1.YouTube']);
+});
+
+test('modules are injected before TizenTube: Screen Time with its saved state first, then custom ones', async (t) => {
+    withEnv(t, { TBOX_ALLOW_HTTP_MODULES: '1' });
+    const site = await startFakeSite({ '/one.js': 'window.__one = 1;', '/two.js': 'window.__two = 2;' });
+    t.after(() => site.close());
+    const dataDir = tmpDir();
+    const store = storeLib.createStore(dataDir);
+    store.set({ modules: { screentime: { source: 'bundled' }, custom: [{ url: site.url + '/one.js' }, { url: site.url + '/gone.js' }, { url: site.url + '/two.js' }] } });
+    const modState = createModState(dataDir);
+    const seed = stateWithPin('1234', { usedSec: 600, note: 'line\u2028separator' });
+    modState.save(JSON.stringify(seed));
+    const newer = JSON.stringify(stateWithPin('1234', { usedSec: 720, savedAt: 2000 }));
+    const { dt, inj } = await setupFlow(t, {
+        store, modState, syncMs: 20,
+        bundledDir: addScreenTime(makeBundledDir('1.15.2'), '0.1.0', 'window.__st = "screen time";'),
+        devtools: { dirty: [newer] }
+    });
+
+    await inj.prepare();
+    assert.strictEqual(inj.state.steps.find((s) => s.key === 'script').detail,
+        `TizenTube 1.15.2 (bundled) + Screen Time 0.1.0 (bundled) + one.js · ${site.url.slice(7)} + two.js · ${site.url.slice(7)}`);
+    assert.deepStrictEqual(inj.state.modules.map((m) => m.loaded), [true, true, false, true]);
+    await inj.launchDebug();
+    await waitFor(() => inj.state.phase === 'running');
+
+    const sent = injections(dt);
+    assert.deepStrictEqual(sent.map((c) => c.params.contextId), [9, 9, 9, 9], 'all in the YouTube main-frame context');
+    const [st, one, two, tt] = sent.map((c) => c.params.expression);
+    assert.match(st, /^window\.__ytmodHost=\{"api":1,"seed":\{.*"usedSec":600.*\},"launchId":"\d+"\};\(function\(\)\{if\(window\.__ytmodState_screentime\)/);
+    assert.ok(st.includes('line\\u2028separator') && !st.includes('\u2028'), 'line separators in the seed are escaped for old engines');
+    assert.match(st, /window\.__st = "screen time";/);
+    assert.ok(!/if\(document\.body\)run\(\)/.test(st), 'Screen Time does not wait for <body>: it must see keys first');
+    assert.match(one, /window\.__one = 1;[\s\S]*if\(document\.body\)run\(\)/);
+    assert.match(two, /window\.__two = 2;/);
+    assert.match(tt, /window\.__tt = "bundled"/);
+    assert.ok(!/__ytmodHost/.test(one + two + tt), 'only Screen Time gets the host object');
+
+    // The start toast names what was loaded and what was skipped.
+    await waitFor(() => dt.calls.some((c) => c.method === 'Runtime.evaluate' && /YT Mod: TizenTube 1\.15\.2 \(bundled\) \+ Screen Time 0\.1\.0 \(bundled\) \+ one\.js[^"]*\+ two\.js[^"]*Could not download gone\.js[^"]*skipped/.test(c.params.expression)));
+
+    // Screen Time's changed state is fetched and stored for the next launch.
+    await waitFor(() => modState.get().usedSec === 720);
+    assert.strictEqual(JSON.parse(fs.readFileSync(path.join(dataDir, 'screentime-state.json'), 'utf8')).usedSec, 720);
+    dt.closeClients();
+    await waitFor(() => inj.state.phase === 'idle');
+});
+
+test('a module that throws is reported in a toast and the log, and YouTube still runs', async (t) => {
+    const store = storeLib.createStore(tmpDir());
+    const { dt, inj } = await setupFlow(t, {
+        store,
+        bundledDir: addScreenTime(makeBundledDir('1.15.2'), '0.1.0', 'throw new Error("boom")'),
+        devtools: { failKeys: ['__ytmodState_screentime'] }
+    });
+    await inj.prepare();
+    await inj.launchDebug();
+    await waitFor(() => inj.state.phase === 'running');
+    await waitFor(() => inj.state.log.some((l) => /Module Screen Time 0\.1\.0 \(bundled\) threw: TypeError: boom/.test(l.msg)));
+    await waitFor(() => dt.calls.some((c) => c.method === 'Runtime.evaluate' && /Screen Time 0\.1\.0 \(bundled\) failed[^)]*#b8352e/.test(c.params.expression)));
+    assert.strictEqual(inj.state.error, null);
+});
+
+test('Screen Time switched off is not injected', async (t) => {
+    const store = storeLib.createStore(tmpDir());
+    store.set({ modules: { screentime: { source: 'off' } } });
+    const { dt, inj } = await setupFlow(t, { store, bundledDir: addScreenTime(makeBundledDir('1.15.2'), '0.1.0', 'window.__st = 1;') });
+    await inj.prepare();
+    await inj.launchDebug();
+    await waitFor(() => inj.state.phase === 'running');
+    assert.strictEqual(injections(dt).length, 1);
+    assert.deepStrictEqual(inj.state.modules, []);
+});
+
+// ---- local API -----------------------------------------------------------------
+
+function call(port, method, p, { json, origin } = {}) {
+    return new Promise((resolve, reject) => {
+        const headers = {};
+        if (origin) headers.Origin = origin;
+        if (json) headers['Content-Type'] = 'application/json';
+        const req = http.request({ host: '127.0.0.1', port, method, path: p, headers, agent: false }, (res) => {
+            let s = '';
+            res.on('data', (c) => (s += c));
+            res.on('end', () => resolve({ status: res.statusCode, body: s ? JSON.parse(s) : null }));
+        });
+        req.on('error', reject);
+        if (json) req.write(JSON.stringify(json));
+        req.end();
+    });
+}
+
+test('local API: web pages are refused; launch answers before the debug relaunch', async (t) => {
+    const { inj, dt } = await setupFlow(t);
+    const store = storeLib.createStore(tmpDir());
+    const api = createServer({ port: 0, injector: inj, store, tv: fakeTv(), bundledDir: makeBundledDir('1.15.2') });
+    const port = await new Promise((r) => api.listen('127.0.0.1', r));
+    t.after(() => api.close());
+
+    assert.strictEqual((await call(port, 'GET', '/api/state', { origin: 'https://evil.example' })).status, 403);
+    const st = await call(port, 'GET', '/api/state');
+    assert.strictEqual(st.body.phase, 'idle');
+    assert.deepStrictEqual(st.body.settings, { source: 'bundled', version: 'latest', modules: DEFAULT_MODULES });
+
+    const saved = await call(port, 'POST', '/api/settings', { json: { source: 'npm', version: '1.15.1', modules: { screentime: { source: 'off' } } } });
+    assert.deepStrictEqual(saved.body.settings, { source: 'npm', version: '1.15.1', modules: DEFAULT_MODULES }, 'this route cannot touch the modules');
+
+    const launch = await call(port, 'POST', '/api/launch', { json: {} });
+    assert.strictEqual(launch.status, 200);
+    assert.strictEqual(launch.body.exit, true);
+    await waitFor(() => inj.state.phase === 'running');
+    assert.ok(dt.calls.some((c) => c.method === 'Page.navigate'));
+});
+
+test('local API: modules can be changed freely until Screen Time has a PIN, then only with it', async (t) => {
+    withEnv(t, { TBOX_ALLOW_HTTP_MODULES: '1', TBOX_GITHUB_API: 'http://127.0.0.1:1' });
+    const site = await startFakeSite({ '/mod.js': 'window.__mod = 1;', '/page.js': '<html></html>' });
+    t.after(() => site.close());
+    const dataDir = tmpDir();
+    const store = storeLib.createStore(dataDir);
+    const modState = createModState(dataDir);
+    const bundledDir = addScreenTime(makeBundledDir('1.15.2'), '0.1.0', 'window.__st = 1;');
+    const { inj } = await setupFlow(t, { store, modState, bundledDir });
+    const api = createServer({ port: 0, injector: inj, store, modState, tv: fakeTv(), bundledDir });
+    const port = await new Promise((r) => api.listen('127.0.0.1', r));
+    t.after(() => api.close());
+    const post = (p, json) => call(port, 'POST', p, { json });
+
+    let view = (await call(port, 'GET', '/api/state')).body.moduleSettings;
+    assert.deepStrictEqual(view, { screentime: { source: 'bundled', version: 'latest', bundled: '0.1.0' }, custom: [], max: 10, hasPin: false, locked: false });
+    assert.strictEqual((await call(port, 'POST', '/api/modules', { json: {}, origin: 'https://evil.example' })).status, 403);
+
+    const versions = (await call(port, 'GET', '/api/modules/versions')).body;
+    assert.deepStrictEqual([versions.bundled, versions.versions], ['0.1.0', []]);
+    assert.ok(versions.error, 'GitHub being down is reported, not thrown');
+
+    // No PIN yet: adding, switching and removing need none.
+    assert.strictEqual((await post('/api/modules/add', { url: 'ftp://a.example/mod.js' })).status, 400);
+    assert.strictEqual((await post('/api/modules/add', { url: site.url + '/page.js' })).status, 502);
+    assert.strictEqual((await post('/api/modules/add', { url: site.url + '/gone.js' })).status, 502);
+    const added = await post('/api/modules/add', { url: site.url + '/mod.js' });
+    assert.strictEqual(added.status, 200, JSON.stringify(added.body));
+    const mod = added.body.modules.custom[0];
+    assert.deepStrictEqual([mod.name, mod.enabled], [`mod.js · ${site.url.slice(7)}`, true]);
+    assert.strictEqual((await post('/api/modules/add', { url: site.url + '/mod.js' })).status, 409);
+    assert.strictEqual((await post('/api/modules', { custom: { id: 'nope', enabled: false } })).status, 404);
+    assert.strictEqual((await post('/api/modules', { custom: { id: mod.id, enabled: false } })).body.modules.custom[0].enabled, false);
+    assert.strictEqual((await post('/api/modules', { screentime: { source: 'github', version: '0.2.0' } })).body.modules.screentime.version, '0.2.0');
+
+    // The page sets a PIN inside YouTube; the service learns it from the state.
+    modState.save(JSON.stringify(stateWithPin('2580')));
+    view = (await call(port, 'GET', '/api/state')).body;
+    assert.deepStrictEqual([view.moduleSettings.hasPin, view.moduleSettings.locked], [true, true]);
+    assert.ok(!JSON.stringify(view).includes(modState.get().pin.hash), 'the state never carries the PIN hash');
+
+    for (const [p, json] of [['/api/modules', { screentime: { source: 'off' } }], ['/api/modules', { custom: { id: mod.id, remove: true } }],
+        ['/api/modules/add', { url: site.url + '/mod.js?2' }], ['/api/modules/unlock', {}]]) {
+        const res = await post(p, json);
+        assert.deepStrictEqual([res.status, res.body.code], [403, 'pin'], p);
+    }
+    assert.strictEqual(store.get().modules.screentime.source, 'github', 'nothing changed');
+    assert.strictEqual(store.get().modules.custom.length, 1);
+
+    assert.strictEqual((await post('/api/modules/unlock', { pin: '2580' })).status, 200);
+    assert.strictEqual((await post('/api/modules', { pin: '2580', custom: { id: mod.id, remove: true } })).body.modules.custom.length, 0);
+    assert.ok(!fs.existsSync(path.join(store.cacheDir, 'custom-' + mod.id + '.js')), 'its saved copy is deleted');
+    const off = await post('/api/modules', { pin: '2580', screentime: { source: 'off' } });
+    assert.deepStrictEqual([off.body.modules.screentime.source, off.body.modules.locked], ['off', false]);
+    // Off: the launcher is open again, so a parent who forgot nothing can switch it back on.
+    assert.strictEqual((await post('/api/modules', { screentime: { source: 'bundled' } })).status, 200);
+
+    // Five wrong PINs lock the gate, also for the right one.
+    for (let i = 0; i < 4; i++) assert.strictEqual((await post('/api/modules/unlock', { pin: '0000' })).status, 403);
+    assert.strictEqual((await post('/api/modules/unlock', { pin: '0000' })).status, 429);
+    assert.strictEqual((await post('/api/modules/unlock', { pin: '2580' })).status, 429);
+});
+
+// ---- built bundle ----------------------------------------------------------------
+
+const BUNDLE = path.join(__dirname, '../build/ytmod/service/dist/index.js');
+
+test('built ES5 bundle boots and injects the real bundled TizenTube end to end', { skip: !fs.existsSync(BUNDLE) }, async (t) => {
+    const dt = await startFakeDevtools();
+    const sdbd = await startFakeSdbd([[/^0 debug TboxYtMod1\.YouTube$/, `launched with debug port: ${dt.port}\n`]], { keepOpen: true });
+    const devApi = await startFakeDevApi({ developerMode: '1', developerIP: '127.0.0.1', ip: '127.0.0.1' });
+    const child = spawn(process.execPath, [BUNDLE], {
+        env: Object.assign({}, process.env, {
+            TBOX_PORT: '18094', TBOX_SDB_PORT: String(sdbd.port), TBOX_DEVAPI_URL: devApi.url, TBOX_DATA_DIR: tmpDir()
+        }),
+        stdio: ['ignore', 'pipe', 'pipe']
+    });
+    t.after(async () => { child.kill(); await dt.close(); await sdbd.close(); await devApi.close(); });
+    await new Promise((resolve, reject) => {
+        let out = '';
+        child.stdout.on('data', (c) => { out += c; if (/listening on port/.test(out)) resolve(); });
+        child.on('exit', (code) => reject(new Error('bundle exited ' + code + ': ' + out)));
+        setTimeout(() => reject(new Error('bundle did not start: ' + out)), 5000);
+    });
+    const launch = await call(18094, 'POST', '/api/launch', { json: {} });
+    assert.strictEqual(launch.status, 200, JSON.stringify(launch.body));
+    await waitFor(async () => true);
+    const end = Date.now() + 8000;
+    let state;
+    while (Date.now() < end) {
+        state = (await call(18094, 'GET', '/api/state')).body;
+        if (state.phase === 'running' || state.phase === 'error') break;
+        await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.strictEqual(state.phase, 'running', JSON.stringify(state.steps));
+    const meta = JSON.parse(fs.readFileSync(path.join(__dirname, '../build/ytmod/userscript/meta.json'), 'utf8'));
+    assert.strictEqual(state.script.label, `TizenTube ${meta.version} (bundled)`);
+    const [screenTime, tizenTube] = injections(dt).map((c) => c.params.expression);
+    assert.ok(tizenTube.length > 100000, 'the real userscript was sent');
+    // The package's own Screen Time build goes in first, with the host object.
+    const stMeta = JSON.parse(fs.readFileSync(path.join(__dirname, '../build/ytmod/userscript/screentime.meta.json'), 'utf8'));
+    assert.deepStrictEqual(state.modules, [{ id: 'screentime', label: `Screen Time ${stMeta.version} (bundled)`, loaded: true, warning: null }]);
+    assert.match(screenTime, /^window\.__ytmodHost=\{"api":1,"seed":null,"launchId":"\d+"\};/);
+    assert.ok(screenTime.includes(`/*! Screen Time ${stMeta.version} |`) && screenTime.includes('__ytmodScreenTime'));
+});
+
+test('compat patch guards TizenTube against missing recurring_actions storage (bundled version)', () => {
+    const real = fs.readFileSync(require.resolve('@foxreis/tizentube/dist/userScript.js'), 'utf8');
+    const r = scripts.applyCompatPatches(real);
+    assert.deepStrictEqual(r.applied, ['recurring-actions-missing']);
+    assert.match(r.code, /\{if\(!localStorage\["yt\.leanback\.default::recurring_actions"\]\)return;var [\w$]+=JSON\.parse/);
+    // The patched function no longer throws without the entry.
+    const vm = require('vm');
+    const fn = 'function jo(e){var t=JSON.parse(localStorage["yt.leanback.default::recurring_actions"]),i=1;return t.data}';
+    const patched = scripts.applyCompatPatches(fn + ';jo(1)').code;
+    assert.doesNotThrow(() => vm.runInNewContext(patched, { localStorage: {}, JSON }));
+    assert.throws(() => vm.runInNewContext(fn + ';jo(1)', { localStorage: {}, JSON }));
+    // Code without the bug is left alone.
+    assert.deepStrictEqual(scripts.applyCompatPatches('var x=1').applied, []);
+});

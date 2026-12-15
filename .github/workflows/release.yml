@@ -1,0 +1,102 @@
+name: Build and release
+
+# One tag per release:
+#   v0.2.0             -> YT Mod 0.2.0        (attaches ytmod-unsigned.wgt, marked "Latest")
+#   screentime-v0.1.1  -> Screen Time 0.1.1   (attaches screentime.js, which YT Mod downloads on the TV)
+# Bump first with `npm run bump:ytmod -- patch` / `npm run bump:screentime -- patch`;
+# the tag must match config.xml, or modules/screentime/package.json for Screen Time.
+# Running the workflow by hand on a branch builds and tests everything without releasing.
+
+on:
+  push:
+    tags: ['v*.*.*', 'screentime-v*.*.*']
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Work out what this tag releases
+        id: app
+        run: |
+          ref="$GITHUB_REF_NAME"
+          app=""; version=""; title=""
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            case "$ref" in
+              screentime-v*)
+                app=screentime; version="${ref#screentime-v}"; title="Screen Time $version"
+                source_file="modules/screentime/package.json"
+                source_version=$(node -p "require('./modules/screentime/package.json').version") ;;
+              v*)
+                app=ytmod; version="${ref#v}"; title="YT Mod $version"
+                source_file="config.xml"
+                source_version=$(sed -n 's/.*<widget[^>]*version="\([^"]*\)".*/\1/p' "$source_file") ;;
+              *) echo "::error::Unknown tag $ref"; exit 1 ;;
+            esac
+            if [ "$source_version" != "$version" ]; then
+              echo "::error::Tag $ref does not match $source_file version $source_version"
+              exit 1
+            fi
+          fi
+          echo "app=$app" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "title=$title" >> "$GITHUB_OUTPUT"
+          echo "Releasing: ${title:-nothing (build only)}"
+
+      - run: npm ci
+      - run: npm test
+
+      # Unsigned on purpose: a Samsung certificate only works on the TVs it
+      # lists, so each user's own Installer (or Apps2Samsung) signs the package.
+      - name: Build YT Mod
+        if: steps.app.outputs.app != 'screentime'
+        run: npm run build
+
+      - name: Build the Screen Time module
+        if: steps.app.outputs.app != 'ytmod'
+        run: npm run build:screentime
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: |
+            dist/*.wgt
+            dist/screentime.js
+
+      - name: Release YT Mod
+        if: steps.app.outputs.app == 'ytmod'
+        uses: softprops/action-gh-release@v2
+        with:
+          name: ${{ steps.app.outputs.title }}
+          files: dist/ytmod-unsigned.wgt
+          make_latest: true
+          fail_on_unmatched_files: true
+          body: |
+            ${{ steps.app.outputs.title }}
+
+            Install from the TV Installer's browser page (paste `${{ github.repository }}`) or with
+            `npm run push -- --url ${{ github.repository }}`.
+            The package is unsigned; the Installer signs it with your certificate.
+
+      # YT Mod finds these by their tag and downloads screentime.js. Not
+      # "Latest", and no .wgt inside, so the Installer's release lookup passes them by.
+      - name: Release Screen Time
+        if: steps.app.outputs.app == 'screentime'
+        uses: softprops/action-gh-release@v2
+        with:
+          name: ${{ steps.app.outputs.title }}
+          files: dist/screentime.js
+          make_latest: false
+          fail_on_unmatched_files: true
+          body: |
+            ${{ steps.app.outputs.title }}, the viewing-time module for YT Mod.
+
+            On the TV: open YT Mod, press ▼ or RED on the splash, choose Screen Time,
+            then "Latest from GitHub" or this version. No reinstall needed.

@@ -1,0 +1,22 @@
+tizen-ytmod
+Licensed under the GNU General Public License v3.0 only (see LICENSE).
+
+YT Mod was split out of tizen-toolbox (https://github.com/alfrededison/tizen-toolbox),
+which still provides the packages it is built with: sdb-core, fetch-lite and
+the build tools (GPL-3.0-only), installed from that repo's releases.
+
+This project is derived from, and builds on, work by Reis Can (reisxd):
+  - TizenTube           https://github.com/reisxd/TizenTube           (GPL-3.0)
+      DevTools-based userscript injection; the TizenTube userscript
+      (@foxreis/tizentube) is bundled into the YT Mod package
+  - TizenBrewInstaller  https://github.com/reisxd/TizenBrewInstaller  (GPL-3.0)
+      talking to the TV's own sdbd from an app on the TV
+  - tizen.js            https://github.com/reisxd/tizen.js            (GPL-3.0)
+      package signing and Samsung certificate requests (an optional
+      build-time dependency of the build tools)
+
+Thanks also to Apps2Samsung (https://github.com/Apps2Samsung/Apps2Samsung),
+which showed that Samsung TVs need a Samsung-issued certificate listing the
+TV's DUID.
+
+The SDB packet format follows the public Android Debug Bridge protocol.

@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>YT Mod</title>
+<link rel="stylesheet" href="style.css">
+<script src="$WEBAPIS/webapis/webapis.js"></script>
+</head>
+<body>
+  <div id="app">
+    <section id="splash" class="screen">
+      <div class="logo">▶</div>
+      <div class="title">YT Mod</div>
+      <div id="splashScript" class="sub">…</div>
+      <div class="bar"><div id="splashBar"></div></div>
+      <div id="splashHint" class="hint"></div>
+    </section>
+
+    <section id="loading" class="screen hidden">
+      <div class="logo spin">▶</div>
+      <div id="loadingText" class="title small">Starting YouTube…</div>
+    </section>
+
+    <section id="settings" class="screen hidden">
+      <div id="settingsHeading" class="heading"></div>
+      <div id="settingsIntro" class="note"></div>
+      <div id="settingsList" class="list"></div>
+      <div id="settingsNote" class="note"></div>
+      <div id="settingsHint" class="hint"></div>
+    </section>
+
+    <section id="pin" class="screen hidden">
+      <div id="pinHeading" class="heading"></div>
+      <div id="pinIntro" class="note"></div>
+      <div id="pinDots" class="dots"></div>
+      <div id="pinMessage" class="pinmsg"></div>
+      <div id="pinGrid" class="pingrid"></div>
+      <div id="pinHint" class="hint"></div>
+    </section>
+
+    <section id="addModule" class="screen hidden">
+      <div id="addHeading" class="heading"></div>
+      <div id="addIntro" class="note"></div>
+      <input id="addUrl" class="url" type="url" spellcheck="false" autocomplete="off" autocapitalize="off">
+      <div id="addNote" class="note"></div>
+      <div id="addHint" class="hint"></div>
+    </section>
+
+    <section id="status" class="screen hidden">
+      <div id="statusTitle" class="heading">YT Mod could not start</div>
+      <div id="statusError" class="error"></div>
+      <div id="steps" class="steps"></div>
+      <pre id="statusLog"></pre>
+      <div id="statusHint" class="hint"></div>
+    </section>
+  </div>
+  <script src="i18n.js"></script>
+  <script src="pinpad.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

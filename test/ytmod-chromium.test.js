@@ -1,0 +1,307 @@
+'use strict';
+
+// Runs the YT Mod injector against a real Chromium over DevTools, with a page
+// whose <body> arrives late — the situation that broke TizenTube on the TV
+// ("Failed to execute 'observe' on 'MutationObserver': parameter 1 is not of
+// type 'Node'"). Also runs the built Screen Time module in a real page: that it
+// stops the video, keeps keys away from the page and opens again with the PIN
+// cannot be shown with a fake DevTools.
+// Skipped when no Chromium/Chrome is found (set CHROMIUM_PATH).
+
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const http = require('http');
+const { spawn } = require('child_process');
+const { startFakeSdbd } = require('@tizen-toolbox/sdb-core/fake-sdbd');
+const storeLib = require('../service/lib/store');
+const cdp = require('../service/lib/cdp');
+const { createModState } = require('../service/lib/modstate');
+const { createInjector } = require('../service/lib/injector');
+const { buildModule } = require('../scripts/lib/build-module');
+const { core: screenTimeCore } = require('../modules/screentime/src/core.js');
+
+const CANDIDATES = [
+    process.env.CHROMIUM_PATH,
+    '/opt/pw-browsers/chromium',
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome'
+].filter(Boolean);
+const CHROME = CANDIDATES.find((p) => fs.existsSync(p));
+
+// Starts Chrome with a DevTools port chosen by Chrome itself and resolves
+// with that port once Chrome prints "DevTools listening on ws://...". Resolves
+// null (with Chrome's output) if it can't start, so the test is skipped
+// instead of failing on a CI runner where Chrome won't launch.
+function launchChrome(t) {
+    const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'chrome-'));
+    const chrome = spawn(CHROME, [
+        '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage',
+        '--no-first-run', '--no-default-browser-check', '--disable-extensions',
+        '--lang=en-US', '--autoplay-policy=no-user-gesture-required',
+        '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0',
+        `--user-data-dir=${profile}`, 'about:blank'
+    ], { stdio: ['ignore', 'ignore', 'pipe'], detached: true });
+    // Chrome's helper processes inherit the stderr pipe. Killing only the
+    // browser can leave one of them holding it for minutes, and this process
+    // waiting for it: kill the whole group and let go of the pipe.
+    t.after(() => {
+        try { process.kill(-chrome.pid, 'SIGKILL'); } catch (e) { chrome.kill('SIGKILL'); }
+        chrome.stderr.destroy();
+    });
+    return new Promise((resolve) => {
+        let err = '';
+        const done = (port) => { clearTimeout(timer); resolve({ port, output: err.slice(-2000) }); };
+        const timer = setTimeout(() => done(null), 30000);
+        chrome.stderr.on('data', (c) => {
+            err += c;
+            const m = /DevTools listening on ws:\/\/[^:]+:(\d+)\//.exec(err);
+            if (m) done(Number(m[1]));
+        });
+        chrome.on('error', (e) => { err += String(e); done(null); });
+        chrome.on('exit', (code) => { err += `\n(exited with ${code})`; done(null); });
+    });
+}
+
+// /tv: slow scripts in <head> and at the end of <body>, so the first execution
+// context exists well before <body> is parsed and the document is still
+// loading when the userscript runs (like YouTube TV with its big bundles).
+// window._yttv is a minimal stand-in for YouTube TV's service registry, which
+// TizenTube's picture-in-picture module looks up once the page has loaded.
+const SLOW_PAGE = '<!doctype html><html><head><script>window._yttv={app:{mappings:{},get:function(){return{start:function(){},stop:function(){}};}}};</script><script src="/slow.js"></script></head><body><div id="app">app</div><script src="/slow.js?end"></script></body></html>';
+
+// A page that plays a video (a canvas stream: no media file needed) and
+// records every key that reaches it, like YouTube's own key handler would.
+const WATCH_PAGE = '<!doctype html><html><head></head><body><canvas id="c" width="320" height="180"></canvas><video id="v" muted autoplay playsinline></video><script>' +
+    'var c=document.getElementById("c"),x=c.getContext("2d"),n=0;setInterval(function(){x.fillStyle="hsl("+(n++%360)+",80%,50%)";x.fillRect(0,0,320,180)},50);' +
+    'var v=document.getElementById("v");v.srcObject=c.captureStream(20);v.play();' +
+    'window.pageKeys=[];document.addEventListener("keydown",function(e){window.pageKeys.push(e.keyCode)});document.addEventListener("keyup",function(e){window.pageKeys.push(-e.keyCode)});' +
+    '</script></body></html>';
+
+function startSite(html) {
+    const server = http.createServer((req, res) => {
+        if (req.url.startsWith('/slow.js')) {
+            return setTimeout(() => { res.writeHead(200, { 'Content-Type': 'text/javascript' }); res.end('window.slowLoaded = true;'); }, 700);
+        }
+        res.writeHead(200, { 'Content-Type': 'text/html' });
+        res.end(html || SLOW_PAGE);
+    });
+    return new Promise((r) => server.listen(0, '127.0.0.1', () => r({ origin: `http://127.0.0.1:${server.address().port}`, close: () => new Promise((c) => server.close(c)) })));
+}
+
+function startDevApi() {
+    const server = http.createServer((req, res) => res.end(JSON.stringify({ device: { developerMode: '1', developerIP: '127.0.0.1', ip: '127.0.0.1' } })));
+    return new Promise((r) => server.listen(0, '127.0.0.1', () => r({ url: `http://127.0.0.1:${server.address().port}/`, close: () => new Promise((c) => server.close(c)) })));
+}
+
+// opts.html: the page to serve instead of the slow one.
+// opts.screenTime: { state, scale, base } injects the real Screen Time build
+// with that saved state and a fast clock.
+// Resolves { inj, port, modState }, or null when Chrome could not start.
+async function runWith(t, scriptCode, opts = {}) {
+    const launched = await launchChrome(t);
+    if (!launched.port) {
+        t.diagnostic('Chrome did not start: ' + launched.output);
+        t.skip('Chrome could not be started here');
+        return null;
+    }
+    const port = launched.port;
+    const site = await startSite(opts.html);
+    const devApi = await startDevApi();
+    const sdbd = await startFakeSdbd([[/^0 debug /, `launched with debug port: ${port}\n`]], { keepOpen: true });
+    const bundledDir = fs.mkdtempSync(path.join(os.tmpdir(), 'us-'));
+    fs.writeFileSync(path.join(bundledDir, 'tizentube.js'), scriptCode);
+    fs.writeFileSync(path.join(bundledDir, 'meta.json'), JSON.stringify({ version: 'test' }));
+    const modState = createModState(null);
+    if (opts.screenTime) {
+        const built = buildModule(path.join(__dirname, '..'));
+        fs.writeFileSync(path.join(bundledDir, 'screentime.js'), built.code);
+        fs.writeFileSync(path.join(bundledDir, 'screentime.meta.json'), JSON.stringify({ version: built.version }));
+        modState.save(JSON.stringify(opts.screenTime.state));
+    }
+    const inj = createInjector({
+        tv: { uiAppId: () => 'TboxYtMod1.YouTube', platformVersion: () => '6.5', waitUntilClosed: () => Promise.resolve(true), launch: () => Promise.resolve() },
+        store: storeLib.createStore(null),
+        modState,
+        moduleClock: opts.screenTime ? { scale: opts.screenTime.scale, base: opts.screenTime.base } : null,
+        syncMs: 100,
+        bundledDir,
+        sdb: { port: sdbd.port },
+        devInfo: { url: devApi.url },
+        youtubeUrl: site.origin + '/tv',
+        devtoolsTimeoutMs: 15000,
+        quiet: true
+    });
+    t.after(async () => { inj.reset(); await site.close(); await devApi.close(); await sdbd.close(); });
+    await inj.prepare();
+    await inj.launchDebug();
+    const end = Date.now() + 15000;
+    while (Date.now() < end && inj.state.phase !== 'running' && inj.state.phase !== 'error') await new Promise((r) => setTimeout(r, 50));
+    return { inj, port, modState };
+}
+
+// A second DevTools client on the same page, to look at it and press keys.
+async function openPage(t, port) {
+    const found = await cdp.findTarget(['127.0.0.1'], port, { timeoutMs: 5000 });
+    const client = new cdp.CdpClient(found.wsUrl);
+    await client.connect();
+    t.after(() => client.close());
+    const evaluate = async (expression) => {
+        const r = await client.send('Runtime.evaluate', { expression, returnByValue: true });
+        if (r.exceptionDetails) throw new Error(expression + ' threw: ' + (r.exceptionDetails.exception && r.exceptionDetails.exception.description || r.exceptionDetails.text));
+        return r.result.value;
+    };
+    return {
+        evaluate,
+        async until(expression, ms = 8000) {
+            const end = Date.now() + ms;
+            for (;;) {
+                const value = await evaluate(expression);
+                if (value) return value;
+                if (Date.now() > end) throw new Error('Never became true: ' + expression);
+                await new Promise((r) => setTimeout(r, 40));
+            }
+        },
+        async key(...codes) {
+            for (const code of codes) {
+                await client.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', windowsVirtualKeyCode: code, nativeVirtualKeyCode: code });
+                await client.send('Input.dispatchKeyEvent', { type: 'keyUp', windowsVirtualKeyCode: code, nativeVirtualKeyCode: code });
+            }
+        }
+    };
+}
+
+// Noon today on the module's clock, so a fast clock never crosses midnight.
+function noon() {
+    const d = new Date();
+    d.setHours(12, 0, 0, 0);
+    return d.getTime();
+}
+
+function screenTimeState(config, extra) {
+    const salt = 'abcdef0123456789';
+    return Object.assign({
+        v: 1, savedAt: noon(), day: screenTimeCore.dayKey(noon()),
+        pin: { scheme: 1, salt, hash: screenTimeCore.hashPin('1234', salt) },
+        config: Object.assign({ daily: 0, askSession: false, grace: 0, breakEvery: 0, breakLen: 5 }, config)
+    }, extra);
+}
+
+const KEY = { ENTER: 13, ESC: 27, UP: 38, DOWN: 40, A: 65, YELLOW: 405, d: (n) => 48 + n };
+const TITLE = 'document.querySelector(".ytmod-st-title") && document.querySelector(".ytmod-st-title").textContent';
+const FOCUS = 'document.querySelector(".ytmod-st-focus") && document.querySelector(".ytmod-st-focus").firstChild.textContent';
+const MODE = 'window.__ytmodScreenTime && window.__ytmodScreenTime.view().mode';
+
+test('userscript that observes document.body at load runs once <body> exists', { skip: !CHROME && 'no Chromium found' }, async (t) => {
+    const run = await runWith(t, '!function(){"use strict";new MutationObserver(function(){}).observe(document.body,{childList:true});window.ttLoaded=document.getElementById("app").textContent}();');
+    if (!run) return;
+    const inj = run.inj;
+    assert.strictEqual(inj.state.phase, 'running', JSON.stringify(inj.state.steps) + '\n' + inj.state.log.map((l) => l.msg).join('\n'));
+    assert.strictEqual(inj.state.steps.find((s) => s.key === 'inject').status, 'ok');
+});
+
+test('an error thrown by the userscript is reported with its message', { skip: !CHROME && 'no Chromium found' }, async (t) => {
+    const run = await runWith(t, '!function(){throw new TypeError("boom from userscript")}();');
+    if (!run) return;
+    const inj = run.inj;
+    assert.strictEqual(inj.state.phase, 'error');
+    assert.match(inj.state.error, /Userscript threw: TypeError: boom from userscript/);
+});
+
+test('the real bundled TizenTube runs without throwing on a fresh profile (empty localStorage)', { skip: !CHROME && 'no Chromium found' }, async (t) => {
+    const real = fs.readFileSync(require.resolve('@foxreis/tizentube/dist/userScript.js'), 'utf8');
+    const run = await runWith(t, real);
+    if (!run) return;
+    const inj = run.inj;
+    assert.strictEqual(inj.state.phase, 'running', (inj.state.error || '') + '\n' + inj.state.log.map((l) => l.msg).join('\n'));
+    assert.ok(inj.state.log.some((l) => /Compatibility patches: recurring-actions-missing/.test(l.msg)));
+});
+
+test('Screen Time: at the limit the video stops and keys stay with the lock screen; the parent PIN gives more time', { skip: !CHROME && 'no Chromium found' }, async (t) => {
+    // 20 seconds of today's 30 minutes are left; at 20x that is one second.
+    const state = screenTimeState({ daily: 30 }, { usedSec: 30 * 60 - 20 });
+    const run = await runWith(t, 'window.ttLoaded = true;', { html: WATCH_PAGE, screenTime: { state, scale: 20, base: noon() } });
+    if (!run) return;
+    assert.strictEqual(run.inj.state.phase, 'running', run.inj.state.log.map((l) => l.msg).join('\n'));
+    const page = await openPage(t, run.port);
+
+    await page.until(MODE + ' === "locked" && document.getElementById("v").paused');
+    assert.strictEqual(await page.evaluate(TITLE), 'Time\'s up!');
+    assert.strictEqual(await page.evaluate(FOCUS), '+5 minutes');
+
+    await page.key(KEY.DOWN);
+    assert.strictEqual(await page.evaluate(FOCUS), '+15 minutes');
+    await page.key(KEY.UP, KEY.ENTER);
+    await page.until('!!document.querySelector(".ytmod-st-pin")');
+    await page.key(KEY.d(0), KEY.d(0), KEY.d(0), KEY.d(0));
+    assert.strictEqual(await page.evaluate('document.querySelector(".ytmod-st-message").textContent'), 'Wrong PIN · 4 tries left');
+    assert.strictEqual(await page.evaluate(MODE), 'locked');
+    await page.key(KEY.d(1), KEY.d(2), KEY.d(3), KEY.d(4));
+
+    await page.until(MODE + ' === "ok" && !document.querySelector(".ytmod-st-overlay")');
+    await page.until('!document.getElementById("v").paused', 4000);
+    assert.deepStrictEqual(await page.evaluate('window.pageKeys'), [], 'the page saw none of the keys pressed on the lock screen');
+    assert.ok(await page.evaluate('window.ttLoaded'), 'the userscript still ran');
+
+    // Unlocked: keys belong to the page again, except YELLOW.
+    await page.key(KEY.A);
+    assert.deepStrictEqual(await page.evaluate('window.pageKeys'), [65, -65]);
+    await page.key(KEY.YELLOW);
+    assert.strictEqual(await page.evaluate(TITLE), 'Parent PIN');
+    await page.key(KEY.ESC);
+    assert.strictEqual(await page.evaluate('!!document.querySelector(".ytmod-st-overlay")'), false);
+    assert.deepStrictEqual(await page.evaluate('window.pageKeys'), [65, -65]);
+
+    // The extension reached the service's copy of the state.
+    const end = Date.now() + 3000;
+    while (Date.now() < end && !(run.modState.get().extraSec > 0)) await new Promise((r) => setTimeout(r, 50));
+    assert.ok(run.modState.get().extraSec >= 299, JSON.stringify(run.modState.get()));
+});
+
+test('Screen Time: a lock that lifts by itself leaves the video paused; an eye break starts it again', { skip: !CHROME && 'no Chromium found' }, async (t) => {
+    const PAUSED = 'document.getElementById("v").paused';
+    const OVERLAY = '!!document.querySelector(".ytmod-st-overlay")';
+
+    // Today's limit is used up and it is two minutes to midnight: 6 s at 20x.
+    const late = new Date();
+    late.setHours(23, 58, 0, 0);
+    const used = screenTimeState({ daily: 30 }, { usedSec: 30 * 60, savedAt: late.getTime(), seenAt: late.getTime(), day: screenTimeCore.dayKey(late.getTime()) });
+    const night = await runWith(t, '', { html: WATCH_PAGE, screenTime: { state: used, scale: 20, base: late.getTime() } });
+    if (!night) return;
+    let page = await openPage(t, night.port);
+    await page.until(MODE + ' === "locked" && ' + PAUSED);
+    await page.until(MODE + ' === "ok" && !' + OVERLAY, 15000);
+    await new Promise((r) => setTimeout(r, 1200));
+    assert.strictEqual(await page.evaluate(PAUSED), true, 'the new day unlocked the screen, but nobody asked for the video');
+    assert.strictEqual(await page.evaluate('window.__ytmodScreenTime.view().remainingSec > 29 * 60'), true);
+
+    // 20 seconds before an eye break of 5 minutes: 3 s at 100x.
+    const tired = screenTimeState({ breakEvery: 20, breakLen: 5 }, { sinceBreakSec: 20 * 60 - 20, lastActiveAt: noon() });
+    const day = await runWith(t, '', { html: WATCH_PAGE, screenTime: { state: tired, scale: 100, base: noon() } });
+    if (!day) return;
+    page = await openPage(t, day.port);
+    await page.until(MODE + ' === "break" && ' + PAUSED);
+    assert.strictEqual(await page.evaluate(TITLE), 'Eye break');
+    await page.until(MODE + ' === "ok" && !' + OVERLAY + ' && !' + PAUSED, 15000);
+});
+
+test('Screen Time: a session must be started with the parent PIN before anything plays', { skip: !CHROME && 'no Chromium found' }, async (t) => {
+    const run = await runWith(t, 'window.ttLoaded = true;', { html: WATCH_PAGE, screenTime: { state: screenTimeState({ askSession: true }), scale: 20, base: noon() } });
+    if (!run) return;
+    const page = await openPage(t, run.port);
+
+    await page.until(MODE + ' === "prompt" && document.getElementById("v").paused');
+    assert.strictEqual(await page.evaluate(FOCUS), 'New session…');
+    await page.key(KEY.ENTER, KEY.d(1), KEY.d(2), KEY.d(3), KEY.d(4));
+    assert.strictEqual(await page.evaluate(TITLE), 'Session length');
+    assert.strictEqual(await page.evaluate(FOCUS), '15 minutes');
+    await page.key(KEY.ENTER);
+
+    await page.until(MODE + ' === "ok" && !document.querySelector(".ytmod-st-overlay") && !document.getElementById("v").paused');
+    const left = await page.evaluate('window.__ytmodScreenTime.view().remainingSec');
+    assert.ok(left > 800 && left <= 900, String(left));
+    assert.deepStrictEqual(await page.evaluate('window.pageKeys'), []);
+});

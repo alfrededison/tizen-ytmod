@@ -1,0 +1,244 @@
+'use strict';
+
+// Local API for the YouTube mod's own TV UI. Listens on 127.0.0.1 only and
+// ignores requests from web pages (http/https Origin), so only the packaged
+// UI can drive it.
+//
+// The module routes (/api/modules*) also ask for the parent PIN once Screen
+// Time is on and has one: otherwise the launcher would be the way around it.
+
+var http = require('http');
+var scripts = require('./scripts');
+var modulesLib = require('./modules');
+var createModState = require('./modstate').createModState;
+
+var VERSION = '0.1.2';
+
+function isLocalApp(req) {
+    var a = req.socket.remoteAddress;
+    if (a !== '127.0.0.1' && a !== '::1' && a !== '::ffff:127.0.0.1') return false;
+    var origin = req.headers.origin;
+    return !origin || !/^https?:\/\//i.test(origin);
+}
+
+function createServer(opts) {
+    var injector = opts.injector;
+    var store = opts.store;
+    var tv = opts.tv;
+    var modState = opts.modState || createModState(null);
+    var port = opts.port === undefined ? 8094 : opts.port;
+
+    function send(res, status, body) {
+        res.writeHead(status, {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': 'no-store',
+            'Access-Control-Allow-Origin': '*'
+        });
+        res.end(JSON.stringify(body));
+    }
+
+    function readJson(req) {
+        return new Promise(function (resolve, reject) {
+            var s = '';
+            req.setEncoding('utf8');
+            req.on('data', function (c) {
+                s += c;
+                if (s.length > 16384) { reject(Object.assign(new Error('Body too large'), { status: 413 })); req.destroy(); }
+            });
+            req.on('end', function () {
+                if (!s) return resolve({});
+                try { resolve(JSON.parse(s)); } catch (e) { reject(Object.assign(new Error('Invalid JSON'), { status: 400 })); }
+            });
+            req.on('error', reject);
+        });
+    }
+
+    function fail(status, message, code) {
+        var e = new Error(message);
+        e.status = status;
+        if (code) e.code = code;
+        return e;
+    }
+
+    // The bundled copy is part of the installed package: its version cannot
+    // change while the service runs, and /api/state is polled every second.
+    var bundledScreenTime;
+    function bundledVersion() {
+        if (bundledScreenTime === undefined) {
+            var b = null;
+            try { b = modulesLib.readBundled(opts.bundledDir); } catch (e) { /* shown as "no bundled copy" */ }
+            bundledScreenTime = b ? b.version : null;
+        }
+        return bundledScreenTime;
+    }
+
+    function modulesLocked() {
+        return store.get().modules.screentime.source !== 'off' && modState.hasPin();
+    }
+
+    // What the launcher shows; never the PIN hash.
+    function modulesView() {
+        var m = store.get().modules;
+        return {
+            screentime: { source: m.screentime.source, version: m.screentime.version, bundled: bundledVersion() },
+            custom: m.custom.map(function (e) { return { id: e.id, url: e.url, name: modulesLib.displayName(e.url), enabled: e.enabled }; }),
+            max: modulesLib.MAX_CUSTOM,
+            hasPin: modState.hasPin(),
+            locked: modulesLocked()
+        };
+    }
+
+    function requirePin(body) {
+        if (!modulesLocked()) return;
+        var r = modState.verifyPin(body && body.pin);
+        if (!r.ok) throw fail(r.status, r.error, 'pin');
+    }
+
+    function copyModules() {
+        return JSON.parse(JSON.stringify(store.get().modules));
+    }
+
+    function changeModules(body) {
+        var m = copyModules();
+        if (body.screentime) m.screentime = body.screentime;
+        if (body.custom) {
+            var index = -1;
+            for (var i = 0; i < m.custom.length; i++) if (m.custom[i].id === body.custom.id) index = i;
+            if (index === -1) throw fail(404, 'No such module');
+            if (body.custom.remove) {
+                m.custom.splice(index, 1);
+                modulesLib.forgetCustom(store.cacheDir, body.custom.id);
+            } else {
+                m.custom[index].enabled = body.custom.enabled !== false;
+            }
+        }
+        store.set({ modules: m });
+        var st = store.get().modules.screentime;
+        injector.log('Modules: Screen Time ' + (st.source === 'off' ? 'off' : st.source + ' ' + st.version) + ', ' + store.get().modules.custom.length + ' custom');
+        return { modules: modulesView() };
+    }
+
+    // The file is fetched before it is added, so a typo shows up here and not
+    // as a silently skipped module at the next launch.
+    function addModule(body) {
+        var url = modulesLib.validateUrl(body.url);
+        var m = copyModules();
+        var id = modulesLib.customId(url);
+        for (var i = 0; i < m.custom.length; i++) if (m.custom[i].id === id) throw fail(409, 'That module is already in the list');
+        if (m.custom.length >= modulesLib.MAX_CUSTOM) throw fail(400, 'No room for more than ' + modulesLib.MAX_CUSTOM + ' modules');
+        return modulesLib.fetchCustom(url, { cacheDir: store.cacheDir, log: injector.log }).then(function (code) {
+            m.custom.push({ id: id, url: url, enabled: true });
+            store.set({ modules: m });
+            injector.log('Module added: ' + url + ' (' + Math.round(code.length / 1024) + ' KB)');
+            return { modules: modulesView() };
+        }, function (err) {
+            throw fail(502, 'Could not load that address: ' + err.message);
+        });
+    }
+
+    function stateBody() {
+        var s = injector.snapshot();
+        s.version = VERSION;
+        s.settings = store.get();
+        s.moduleSettings = modulesView();
+        s.persistent = !!store.dataDir;
+        s.platformVersion = tv.platformVersion();
+        s.appId = tv.uiAppId();
+        return s;
+    }
+
+    function handle(req, res) {
+        var urlPath = req.url.split('?')[0];
+        if (req.method === 'OPTIONS') {
+            res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type' });
+            return res.end();
+        }
+        if (!isLocalApp(req)) {
+            req.resume();
+            return send(res, 403, { error: 'Only the YT Mod app can use this API' });
+        }
+
+        var p;
+        if (req.method === 'GET' && urlPath === '/api/state') {
+            p = Promise.resolve(stateBody());
+        } else if (req.method === 'POST' && urlPath === '/api/launch') {
+            // Answer as soon as the checks pass so the UI can exit; the debug
+            // relaunch needs the UI to be gone.
+            p = injector.prepare().then(function () {
+                setTimeout(function () {
+                    injector.launchDebug().catch(function () { /* recorded in state */ });
+                }, 0);
+                return { ok: true, exit: true, state: stateBody() };
+            });
+        } else if (req.method === 'POST' && urlPath === '/api/reset') {
+            injector.reset();
+            p = Promise.resolve(stateBody());
+        } else if (req.method === 'GET' && urlPath === '/api/versions') {
+            var bundled = null;
+            try { bundled = scripts.readBundled(opts.bundledDir).version; } catch (e) { /* none */ }
+            p = scripts.listVersions({ log: injector.log }).then(function (v) {
+                return { bundled: bundled, latest: v.latest, versions: v.versions, error: null };
+            }, function (err) {
+                return { bundled: bundled, latest: null, versions: [], error: err.message };
+            });
+        } else if (req.method === 'POST' && urlPath === '/api/settings') {
+            p = readJson(req).then(function (body) {
+                // Only the TizenTube source: modules have their own, PIN-checked routes.
+                var saved = store.set({ source: body.source, version: body.version });
+                injector.log('Settings: ' + (saved.source === 'npm' ? 'npm ' + saved.version : 'bundled'));
+                return { settings: saved };
+            });
+        } else if (req.method === 'GET' && urlPath === '/api/modules/versions') {
+            p = modulesLib.listVersions({ log: injector.log }).then(function (v) {
+                return { bundled: bundledVersion(), latest: v.latest, versions: v.versions, error: null };
+            }, function (err) {
+                return { bundled: bundledVersion(), latest: null, versions: [], error: err.message };
+            });
+        } else if (req.method === 'POST' && urlPath === '/api/modules/unlock') {
+            p = readJson(req).then(function (body) {
+                requirePin(body);
+                return { ok: true, modules: modulesView() };
+            });
+        } else if (req.method === 'POST' && urlPath === '/api/modules/add') {
+            p = readJson(req).then(function (body) {
+                requirePin(body);
+                return addModule(body);
+            });
+        } else if (req.method === 'POST' && urlPath === '/api/modules') {
+            p = readJson(req).then(function (body) {
+                requirePin(body);
+                return changeModules(body);
+            });
+        } else {
+            req.resume();
+            return send(res, 404, { error: 'Not found' });
+        }
+
+        p.then(function (body) { send(res, 200, body); }, function (err) {
+            send(res, err.status || 500, { error: err.message, code: err.code || null, state: stateBody() });
+        });
+    }
+
+    var server = http.createServer(function (req, res) {
+        try { handle(req, res); } catch (err) {
+            try { send(res, 500, { error: err.message }); } catch (e) { /* ignore */ }
+        }
+    });
+
+    return {
+        server: server,
+        listen: function (host, cb) {
+            server.on('error', function (err) {
+                injector.log('Server error: ' + err.message);
+            });
+            server.listen(port, host || '127.0.0.1', function () {
+                injector.log('YT Mod service v' + VERSION + ' listening on port ' + server.address().port);
+                if (cb) cb(server.address().port);
+            });
+            return server;
+        },
+        close: function (cb) { server.close(cb); }
+    };
+}
+
+module.exports = { createServer: createServer, VERSION: VERSION };

@@ -1,0 +1,51 @@
+{
+  "name": "tizen-ytmod",
+  "version": "0.1.2",
+  "private": true,
+  "description": "YT Mod: YouTube TV on Samsung Tizen TVs with the TizenTube userscript (ad blocking, SponsorBlock), Screen Time viewing limits and your own modules, injected over DevTools via Developer Mode host 127.0.0.1.",
+  "license": "GPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/alfrededison/tizen-ytmod.git"
+  },
+  "scripts": {
+    "build": "tbox-build",
+    "build:screentime": "node scripts/build-module.js",
+    "bump:ytmod": "tbox-bump ytmod",
+    "bump:screentime": "tbox-bump screentime",
+    "sign": "tbox-sign",
+    "cert": "tbox-cert",
+    "push": "tbox-push",
+    "test": "node --test test/*.test.js"
+  },
+  "tbox": {
+    "app": "ytmod",
+    "bump": {
+      "ytmod": {
+        "label": "YT Mod",
+        "tag": "v",
+        "dirs": ["."],
+        "lock": [""]
+      },
+      "screentime": {
+        "label": "Screen Time",
+        "tag": "screentime-v",
+        "dirs": ["modules/screentime"]
+      }
+    }
+  },
+  "dependencies": {
+    "@tizen-toolbox/fetch-lite": "https://github.com/alfrededison/tizen-toolbox/releases/download/packages-v1.0.0/fetch-lite.tgz",
+    "@tizen-toolbox/sdb-core": "https://github.com/alfrededison/tizen-toolbox/releases/download/packages-v1.0.0/sdb-core.tgz",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@foxreis/tizentube": "1.15.2",
+    "@tizen-toolbox/dev-tools": "https://github.com/alfrededison/tizen-toolbox/releases/download/packages-v1.0.0/dev-tools.tgz",
+    "acorn": "^8.14.0",
+    "node-forge": "^1.3.1"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
