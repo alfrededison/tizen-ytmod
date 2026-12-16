@@ -1,6 +1,6 @@
 /* On-screen PIN pad for the launcher: Samsung's newer remotes have no number
- * keys, so the digits are picked with the arrows; a keyboard's digits work
- * too. Draws into #pinDots / #pinMessage / #pinGrid. Plain ES5.
+ * keys, so the digits are picked with the arrows; number keys (remote,
+ * SmartThings, keyboard) work too. Draws into #pinDots / #pinMessage / #pinGrid. Plain ES5.
  */
 (function () {
     'use strict';

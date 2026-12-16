@@ -68,7 +68,10 @@
         // is per app and survives the navigation.
         var keys = ['ColorF0Red', 'ColorF1Green', 'ColorF2Yellow', 'ColorF3Blue',
             'MediaPlayPause', 'MediaPlay', 'MediaPause', 'MediaStop',
-            'MediaFastForward', 'MediaRewind', 'MediaTrackNext', 'MediaTrackPrevious'];
+            'MediaFastForward', 'MediaRewind', 'MediaTrackNext', 'MediaTrackPrevious',
+            // For the PIN pads, here and in Screen Time: the TV keeps number
+            // keys (remote or SmartThings) from an app that has not registered them.
+            '0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
         for (var i = 0; i < keys.length; i++) {
             try { tizen.tvinputdevice.registerKey(keys[i]); } catch (e) { /* not on this model */ }
         }

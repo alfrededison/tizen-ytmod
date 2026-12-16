@@ -884,3 +884,51 @@ test('compat patch guards TizenTube against missing recurring_actions storage (b
     // Code without the bug is left alone.
     assert.deepStrictEqual(scripts.applyCompatPatches('var x=1').applied, []);
 });
+
+// The launcher page on a TV: like Tizen, a number key reaches the page only
+// if the page registered it. Registration also covers YouTube afterwards.
+test('launcher: the number keys of the remote are registered and enter the PIN', () => {
+    const vm = require('vm');
+    const always = new Set([13, 37, 38, 39, 40, 10009]);
+    const registered = new Set();
+    const elements = {};
+    const unlocks = [];
+    let onKeyDown = null;
+    const sandbox = {
+        // Frozen, so the splash does not run out and start YouTube.
+        setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0, clearInterval() {},
+        navigator: { language: 'en' },
+        document: {
+            getElementById: (id) => elements[id] || (elements[id] = { style: {}, blur() {} }),
+            addEventListener: (type, fn) => { if (type === 'keydown') onKeyDown = fn; }
+        },
+        tizen: { tvinputdevice: { registerKey: (name) => registered.add(name) } },
+        XMLHttpRequest: class {
+            open(method, url) { this.url = url; }
+            setRequestHeader() {}
+            send(body) {
+                let data = { phase: 'idle', moduleSettings: { screentime: { source: 'bundled', version: 'latest' }, custom: [], max: 10, locked: true } };
+                if (this.url.endsWith('/api/modules/unlock')) {
+                    unlocks.push(JSON.parse(body).pin);
+                    data = { modules: data.moduleSettings };
+                }
+                this.status = 200;
+                this.responseText = JSON.stringify(data);
+                this.onload();
+            }
+        }
+    };
+    sandbox.window = sandbox;
+    vm.createContext(sandbox);
+    for (const f of ['i18n.js', 'pinpad.js', 'app.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '../ui', f), 'utf8'), sandbox);
+    const press = (keyCode) => {
+        if (always.has(keyCode) || registered.has(String(keyCode - 48))) onKeyDown({ keyCode, preventDefault() {} });
+    };
+
+    press(40);
+    assert.strictEqual(elements.pin.className, 'screen', 'the PIN pad is up');
+    for (const d of [1, 2, 3, 4]) press(48 + d);
+    assert.deepStrictEqual(unlocks, ['1234']);
+    assert.strictEqual(elements.settings.className, 'screen', 'the modules list opened');
+    for (let d = 0; d <= 9; d++) assert.ok(registered.has(String(d)), `key ${d}`);
+});

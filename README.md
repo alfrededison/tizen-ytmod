@@ -91,7 +91,7 @@ YT Mod UI ──POST /api/launch──▶ YT Mod service (127.0.0.1:8094)
                                                                  Runtime.evaluate(userscript)
 ```
 
-1. The UI registers the remote's media/colour keys and turns the screensaver off (app-wide settings that survive the hand-off), then asks the service to start.
+1. The UI registers the remote's media, colour and number keys and turns the screensaver off (app-wide settings that survive the hand-off), then asks the service to start.
 2. The service checks Developer Mode and resolves the userscript *while the UI is still on screen*, so setup problems are shown there.
 3. The UI exits; the service has sdbd relaunch it in debug mode, finds the DevTools target (trying 127.0.0.1, then the TV's LAN IP), navigates it to YouTube TV and injects the modules and the userscript into every new YouTube main-frame context (reloads included).
 4. While YouTube runs, the service asks Screen Time every 5 seconds for its changed state and stores it; the module gets it back on the next launch.
