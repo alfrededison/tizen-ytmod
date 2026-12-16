@@ -1,6 +1,6 @@
 {
   "name": "tizen-ytmod",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "YT Mod: YouTube TV on Samsung Tizen TVs with the TizenTube userscript (ad blocking, SponsorBlock), Screen Time viewing limits and your own modules, injected over DevTools via Developer Mode host 127.0.0.1.",
   "license": "GPL-3.0-only",
