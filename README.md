@@ -50,12 +50,13 @@ Limits how long YouTube can be watched. Everything is set up **inside YouTube**:
 | Setting | What it does |
 | --- | --- |
 | Daily limit | 30–180 minutes a day. Usage is counted while YouTube is on screen (browsing included), not while the TV sleeps. |
-| Ask for a session length on every start | YouTube opens with a prompt: a parent enters the PIN and picks 15/30/45/60 minutes, or *No limit this time* for their own viewing (not counted). A session with time left can be continued without the PIN. |
+| Viewing session | Started by a parent at any time, here or from the lock screen: 15/30/45/60 minutes, or *No limit this time* (until YouTube is closed). While it runs, the daily limit and the eye breaks are on hold and nothing is added to today's usage. If the session, or minutes added to it, makes it longer than what is left of today, it asks once more. A session with time left goes on after a restart, but not into a new day: one left unfinished when the TV was off over midnight is dropped. When it is over, the current video may finish (next row), then the screen locks, also after a restart, until a parent adds time, starts or ends a session, or a new day begins. *End the session* goes back to the daily limit. |
 | Let the current video finish | When the time is up while a video plays, that video may finish (up to 3/5/10 minutes); the next one does not start. |
 | Eye break after / Break length | After 20/30/45 minutes of viewing in a row, a 5 or 10 minute break with a countdown; it ends by itself and the video goes on. |
-| Add 15 minutes to today, Change PIN | |
+| Add 15 minutes to today | Raises today's daily limit. Not shown while there is a session, which does not look at that limit. |
+| Change PIN | |
 
-A toast at the top left of the screen (YouTube's and TizenTube's own are at the top right) warns 5 minutes and 1 minute before the time is up, and 1 minute before a break. The lock screen stops the video, takes every key and offers **+5 / +15 minutes** (parent PIN), the settings, and leaving YouTube. Five wrong PINs lock the pad for a minute; the count is saved, so restarting YouTube or the TV gives no new tries.
+A toast at the top left of the screen (YouTube's and TizenTube's own are at the top right) warns 5 minutes and 1 minute before the time is up, and 1 minute before a break. The lock screen stops the video, takes every key and offers **+5 / +15 minutes** and a new session (parent PIN), the settings, and leaving YouTube. Five wrong PINs lock the pad for a minute; the count is saved, so restarting YouTube or the TV gives no new tries.
 
 When a parent unlocks, the video goes on. When a lock lifts by itself (the limit was used up and a new day begins), the video stays paused until someone plays it.
 

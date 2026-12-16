@@ -186,7 +186,7 @@ function screenTimeState(config, extra) {
     return Object.assign({
         v: 1, savedAt: noon(), day: screenTimeCore.dayKey(noon()),
         pin: { scheme: 1, salt, hash: screenTimeCore.hashPin('1234', salt) },
-        config: Object.assign({ daily: 0, askSession: false, grace: 0, breakEvery: 0, breakLen: 5 }, config)
+        config: Object.assign({ daily: 0, grace: 0, breakEvery: 0, breakLen: 5 }, config)
     }, extra);
 }
 
@@ -288,20 +288,54 @@ test('Screen Time: a lock that lifts by itself leaves the video paused; an eye b
     await page.until(MODE + ' === "ok" && !' + OVERLAY + ' && !' + PAUSED, 15000);
 });
 
-test('Screen Time: a session must be started with the parent PIN before anything plays', { skip: !CHROME && 'no Chromium found' }, async (t) => {
-    const run = await runWith(t, 'window.ttLoaded = true;', { html: WATCH_PAGE, screenTime: { state: screenTimeState({ askSession: true }), scale: 20, base: noon() } });
+test('Screen Time: a session started from the settings runs past the daily limit, then locks; ending it goes back', { skip: !CHROME && 'no Chromium found' }, async (t) => {
+    // Three of today's 30 minutes are left: 9 s at 20x.
+    const state = screenTimeState({ daily: 30 }, { usedSec: 27 * 60 });
+    const run = await runWith(t, 'window.ttLoaded = true;', { html: WATCH_PAGE, screenTime: { state, scale: 20, base: noon() } });
     if (!run) return;
     const page = await openPage(t, run.port);
+    const PIN = [KEY.d(1), KEY.d(2), KEY.d(3), KEY.d(4)];
 
-    await page.until(MODE + ' === "prompt" && document.getElementById("v").paused');
-    assert.strictEqual(await page.evaluate(FOCUS), 'New session…');
-    await page.key(KEY.ENTER, KEY.d(1), KEY.d(2), KEY.d(3), KEY.d(4));
+    // Nothing is asked at the start.
+    await page.until(MODE + ' === "ok" && !document.querySelector(".ytmod-st-overlay") && !document.getElementById("v").paused');
+    await page.key(KEY.YELLOW, ...PIN, KEY.DOWN);
+    assert.strictEqual(await page.evaluate(FOCUS), 'Viewing session…');
+    await page.key(KEY.ENTER);
     assert.strictEqual(await page.evaluate(TITLE), 'Session length');
     assert.strictEqual(await page.evaluate(FOCUS), '15 minutes');
+    // Longer than what is left of today: asked once more, and OK alone goes back.
     await page.key(KEY.ENTER);
-
-    await page.until(MODE + ' === "ok" && !document.querySelector(".ytmod-st-overlay") && !document.getElementById("v").paused');
+    assert.strictEqual(await page.evaluate(TITLE), 'Go past the daily limit?');
+    await page.key(KEY.ENTER);
+    assert.strictEqual(await page.evaluate(TITLE), 'Session length');
+    await page.key(KEY.ENTER, KEY.DOWN, KEY.ENTER);
+    await page.until(MODE + ' === "ok" && !document.querySelector(".ytmod-st-overlay")');
     const left = await page.evaluate('window.__ytmodScreenTime.view().remainingSec');
     assert.ok(left > 800 && left <= 900, String(left));
+
+    // The session outlives what was left of today, and ends with its own lock.
+    await page.until('window.__ytmodScreenTime.view().sessionRemainingSec < 600', 20000);
+    assert.strictEqual(await page.evaluate(MODE), 'ok');
+    assert.ok(await page.evaluate('window.__ytmodScreenTime.view().dailyRemainingSec > 60'), 'today is not used up by it');
+    await page.until(MODE + ' === "locked" && document.getElementById("v").paused', 40000);
+    assert.strictEqual(await page.evaluate('document.querySelector(".ytmod-st-sub").textContent'), 'This viewing session is over.');
+
+    // Minutes added to the session are asked about as well.
+    await page.key(KEY.ENTER, ...PIN);
+    assert.strictEqual(await page.evaluate(TITLE), 'Go past the daily limit?');
+    await page.key(KEY.ESC);
+    assert.strictEqual(await page.evaluate(MODE), 'locked');
+    // Today's limit cannot be raised from the settings meanwhile: it would not unlock.
+    await page.key(KEY.YELLOW, ...PIN);
+    assert.ok(!(await page.evaluate('document.querySelector(".ytmod-st-overlay").textContent')).includes('Add 15 minutes'));
+    await page.key(KEY.ESC);
+
+    await page.key(KEY.DOWN, KEY.DOWN);
+    assert.strictEqual(await page.evaluate(FOCUS), 'New session…');
+    await page.key(KEY.ENTER, ...PIN, KEY.DOWN, KEY.DOWN, KEY.DOWN, KEY.DOWN, KEY.DOWN);
+    assert.strictEqual(await page.evaluate(FOCUS), 'End the session');
+    await page.key(KEY.ENTER);
+    await page.until(MODE + ' === "ok" && !document.querySelector(".ytmod-st-overlay") && !document.getElementById("v").paused');
+    assert.strictEqual(await page.evaluate('window.__ytmodScreenTime.view().sessionRemainingSec'), null);
     assert.deepStrictEqual(await page.evaluate('window.pageKeys'), []);
 });

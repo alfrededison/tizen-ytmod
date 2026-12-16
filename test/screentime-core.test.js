@@ -15,6 +15,8 @@ const T0 = new Date(2026, 11, 15, 10, 0, 0).getTime();
 const SALT = 'abcdef0123456789';
 const WATCHING = { visible: true, video: null };
 
+const restart = (m, launchId = 'L2') => core.create({ state: JSON.parse(JSON.stringify(m.state())), launchId });
+
 function make(config, { state, launchId = 'L1' } = {}) {
     const m = core.create({ state, launchId });
     if (!m.hasPin()) m.setPin('1234', T0, SALT);
@@ -46,7 +48,7 @@ test('sha256 and the PIN hash match Node crypto and the service', () => {
 
 test('without a PIN nothing is limited or counted', () => {
     const m = core.create({ launchId: 'L1' });
-    m.setConfig({ daily: 30, askSession: true }, T0);
+    m.setConfig({ daily: 30 }, T0);
     const { view } = run(m, T0, 3600);
     assert.strictEqual(view.mode, 'off');
     assert.strictEqual(m.usedMinutes(), 0);
@@ -88,56 +90,103 @@ test('usage starts again on a new day, and added time does not carry over', () =
     assert.strictEqual(view.mode, 'ok');
 });
 
-test('session: a parent starts it, it locks when used up, the next launch asks again', () => {
-    const m = make({ askSession: true, grace: 0 });
-    assert.strictEqual(m.tick(T0, WATCHING).mode, 'prompt');
-    run(m, T0, 300);
-    assert.strictEqual(m.usedMinutes(), 0, 'waiting at the prompt is not viewing');
+test('session: while it runs the daily limit and eye breaks do not apply, and it uses none of today', () => {
+    const m = make({ daily: 30, breakEvery: 20, breakLen: 5, grace: 0 });
+    // Nothing asks for a session; it is started in the middle of viewing.
+    let r = run(m, T0, 19 * 60);
+    assert.deepStrictEqual([r.view.mode, r.view.remainingSec], ['ok', 11 * 60]);
+    m.startSession(60, r.end);
+    r = run(m, r.end, 59 * 60);
+    assert.deepStrictEqual([r.view.mode, r.view.remainingSec, r.view.sessionRemainingSec], ['ok', 60, 60]);
+    assert.deepStrictEqual(r.warns, ['5', '1'], 'its own warnings, none for a break');
+    assert.strictEqual(m.usedMinutes(), 19);
+    r = run(m, r.end, 61);
+    assert.deepStrictEqual([r.view.mode, r.view.reason], ['locked', 'session']);
 
-    m.startSession(15, T0);
-    const a = run(m, T0, 14 * 60);
-    assert.strictEqual(a.view.mode, 'ok');
-    assert.strictEqual(Math.round(a.view.sessionRemainingSec), 60);
-    const b = run(m, a.end, 61);
-    assert.strictEqual(b.view.mode, 'locked');
-    assert.strictEqual(b.view.reason, 'session');
-
-    const next = make(null, { state: JSON.parse(JSON.stringify(m.state())), launchId: 'L2' });
-    const v = next.tick(b.end + MIN, WATCHING);
-    assert.strictEqual(v.mode, 'prompt');
-    assert.strictEqual(v.resumable, false, 'a used-up session cannot be resumed');
+    // Ended by a parent: back to what was left of today and of the 20 minutes.
+    m.endSession(r.end);
+    r = run(m, r.end, 5);
+    assert.strictEqual(r.view.mode, 'ok');
+    assert.ok(Math.abs(r.view.remainingSec - 11 * 60) <= 6, String(r.view.remainingSec));
 });
 
-test('an unfinished session can be resumed on the next launch; a reload just continues', () => {
-    const m = make({ askSession: true });
-    m.startSession(15, T0);
-    const a = run(m, T0, 5 * 60);
-    const saved = JSON.parse(JSON.stringify(m.state()));
+test('session: starts from the daily lock and from an eye break; ending it brings the daily lock back', () => {
+    let m = make({ daily: 30, grace: 0 });
+    let r = run(m, T0, 30 * 60 + 5);
+    assert.strictEqual(r.view.reason, 'daily');
+    m.startSession(15, r.end);
+    r = run(m, r.end, 10 * 60);
+    assert.strictEqual(r.view.mode, 'ok');
+    m.endSession(r.end);
+    assert.deepStrictEqual([m.tick(r.end + 1000, WATCHING).reason, m.usedMinutes()], ['daily', 30]);
 
-    const reload = make(null, { state: saved, launchId: 'L1' });
-    assert.strictEqual(reload.tick(a.end + 1000, WATCHING).mode, 'ok');
-
-    const relaunch = make(null, { state: saved, launchId: 'L2' });
-    const v = relaunch.tick(a.end + 1000, WATCHING);
-    assert.strictEqual(v.mode, 'prompt');
-    assert.strictEqual(v.resumable, true);
-    assert.strictEqual(Math.round(v.sessionRemainingSec), 600);
-    relaunch.resumeSession(a.end + 1000);
-    const after = relaunch.tick(a.end + 2000, WATCHING);
-    assert.strictEqual(after.mode, 'ok');
-    assert.ok(after.remainingSec <= 600 && after.remainingSec > 590);
+    m = make({ breakEvery: 20, breakLen: 5 });
+    r = run(m, T0, 20 * 60);
+    assert.strictEqual(r.view.mode, 'break');
+    m.startSession(15, r.end);
+    r = run(m, r.end, 60);
+    assert.strictEqual(r.view.mode, 'ok');
+    m.endSession(r.end);
+    assert.strictEqual(m.tick(r.end + 1000, WATCHING).mode, 'ok', 'the interrupted break does not come back');
 });
 
-test('"no limit this time" lifts every limit for this launch and counts nothing', () => {
-    const m = make({ askSession: true, daily: 30, breakEvery: 20 });
+test('session: the current video may finish when it is over', () => {
+    const m = make({ daily: 30, grace: 5 });
+    m.startSession(15, T0);
+    let r = run(m, T0, 15 * 60 + 10, playing('a', 400));
+    assert.strictEqual(r.view.mode, 'grace');
+    assert.strictEqual(m.usedMinutes(), 0);
+    const v = m.tick(r.end + 1000, playing('b', 400));
+    assert.deepStrictEqual([v.mode, v.reason], ['locked', 'session']);
+
+    // Ended by a parent during the grace: simply back to the daily limit.
+    m.startSession(15, r.end + 2000);
+    r = run(m, r.end + 2000, 15 * 60 + 10, playing('b', 400));
+    assert.strictEqual(r.view.mode, 'grace');
+    m.endSession(r.end);
+    assert.strictEqual(m.tick(r.end + 1000, playing('b', 400)).mode, 'ok');
+});
+
+test('session: a restart neither ends it nor unlocks a used-up one', () => {
+    let m = make({ daily: 120, grace: 0 });
+    m.startSession(15, T0);
+    let r = run(m, T0, 5 * 60);
+    m = restart(m);
+    r = run(m, r.end + 10 * MIN, 1);
+    assert.strictEqual(r.view.mode, 'ok');
+    assert.strictEqual(r.view.sessionRemainingSec, 599);
+    r = run(m, r.end, 600);
+    assert.strictEqual(r.view.reason, 'session');
+    m = restart(m, 'L3');
+    assert.deepStrictEqual([m.tick(r.end + MIN, WATCHING).mode, m.hasSession()], ['locked', true]);
+});
+
+test('session: a new day clears it, unless it is being watched across midnight', () => {
+    const midnight = new Date(2026, 11, 16, 0, 0, 0).getTime();
+    // Used up, or left unfinished, the evening before.
+    for (const seconds of [15 * 60 + 5, 5 * 60]) {
+        const m = make({ daily: 30, grace: 0 });
+        m.startSession(15, T0);
+        run(m, T0, seconds);
+        const v = restart(m).tick(midnight + 8 * 60 * MIN, WATCHING);
+        assert.deepStrictEqual([v.mode, v.remainingSec, v.sessionRemainingSec], ['ok', 1800, null]);
+    }
+    const m = make({ daily: 30, grace: 0 });
+    m.startSession(15, midnight - 5 * MIN);
+    const { view } = run(m, midnight - 5 * MIN, 10 * 60);
+    assert.strictEqual(view.sessionRemainingSec, 300);
+});
+
+test('"no limit this time" lifts every limit until the app is closed and counts nothing', () => {
+    const m = make({ daily: 30, breakEvery: 20 });
     m.startSession(0, T0);
-    const { view } = run(m, T0, 3 * 3600);
+    const { view, end } = run(m, T0, 3 * 3600);
     assert.strictEqual(view.mode, 'ok');
     assert.strictEqual(view.unlimited, true);
     assert.strictEqual(m.usedMinutes(), 0);
-    // The next launch is limited again.
-    const next = make(null, { state: JSON.parse(JSON.stringify(m.state())), launchId: 'L2' });
-    assert.strictEqual(next.tick(T0 + 4 * 3600000, WATCHING).mode, 'prompt');
+    assert.strictEqual(restart(m, 'L1').tick(end + 1000, WATCHING).unlimited, true, 'a reload keeps it');
+    const v = restart(m).tick(end + MIN, WATCHING);
+    assert.deepStrictEqual([v.unlimited, v.remainingSec], [false, 1800]);
 });
 
 test('grace: the current video may finish, but only that one and only for the grace time', () => {
@@ -177,7 +226,7 @@ test('grace: the current video may finish, but only that one and only for the gr
 
 test('extend gives the minutes now: the session gets them, today only what it is short of', () => {
     // Session over, plenty left today.
-    let m = make({ askSession: true, daily: 120, grace: 0 });
+    let m = make({ daily: 120, grace: 0 });
     m.startSession(15, T0);
     let r = run(m, T0, 15 * 60 + 5);
     assert.strictEqual(r.view.mode, 'locked');
@@ -201,16 +250,28 @@ test('extend gives the minutes now: the session gets them, today only what it is
     assert.strictEqual(r.view.mode, 'locked');
 });
 
-test('extend from the daily lock at launch also starts the session it implies', () => {
-    const used = make({ daily: 30, grace: 0 });
-    const r = run(used, T0, 30 * 60 + 5);
-    used.setConfig({ askSession: true }, r.end);
-    const m = make(null, { state: JSON.parse(JSON.stringify(used.state())), launchId: 'L2' });
-    assert.strictEqual(m.tick(r.end + 1000, WATCHING).mode, 'locked');
-    m.extend(15, r.end + 1000);
-    const v = m.tick(r.end + 2000, WATCHING);
-    assert.strictEqual(v.mode, 'ok', 'no second PIN prompt for a session');
-    assert.ok(Math.abs(v.remainingSec - 900) < 3);
+test('pastDaily: a session longer than what is left of today; never for adding to today itself', () => {
+    const m = make({ daily: 60, grace: 0 });
+    const r = run(m, T0, 20 * 60);
+    assert.deepStrictEqual([15, 30, 45, 60, 0].map((n) => m.pastDaily(n, false)), [null, null, 40, 40, 40]);
+    assert.strictEqual(m.pastDaily(15, true), null, 'no session: the minutes go to today');
+    m.startSession(30, r.end);
+    assert.deepStrictEqual([5, 15].map((n) => m.pastDaily(n, true)), [null, 40], 'the session as a whole counts');
+    m.endSession(r.end);
+    run(m, r.end, 41 * 60);
+    assert.deepStrictEqual([m.pastDaily(15, false), m.pastDaily(5, true)], [0, null]);
+    m.setConfig({ daily: 0 }, r.end);
+    assert.strictEqual(m.pastDaily(0, false), null, 'no daily limit, nothing to go past');
+});
+
+test('a state saved by 0.1.0, which asked at every start, brings no session along', () => {
+    const old = { config: { daily: 30, askSession: true, grace: 5, breakEvery: 0, breakLen: 5 }, session: { launchId: 'L0', limitSec: 900, usedSec: 900, unlimited: false, startedAt: T0 } };
+    const m = make(null, { state: old });
+    const v = m.tick(T0, WATCHING);
+    assert.deepStrictEqual([v.mode, v.remainingSec], ['ok', 1800]);
+    // A session started from now on is kept.
+    m.startSession(15, T0);
+    assert.strictEqual(restart(m).hasSession(), true);
 });
 
 test('eye break: warned a minute before, not counted, ends by itself or with skipBreak', () => {
@@ -259,7 +320,6 @@ test('PIN: five wrong tries lock the pad for a minute', () => {
 });
 
 test('PIN: wrong tries and the lockout are part of the saved state, so a restart gives no new tries', () => {
-    const restart = (m) => core.create({ state: JSON.parse(JSON.stringify(m.state())), launchId: 'L2' });
     let m = make();
     for (let left = 4; left >= 2; left--) m.checkPin('0000', T0);
     m = restart(m);
@@ -309,7 +369,7 @@ test('setting the clock back keeps today\'s usage; only a date reached going for
 test('state: bad data falls back to defaults, the newer copy wins, JSON round trip keeps everything', () => {
     for (const bad of [null, 'x', 42, [], { config: 'no', pin: { scheme: 2 }, usedSec: -5, session: 'x' }]) {
         const s = core.sanitize(bad);
-        assert.deepStrictEqual(s.config, { daily: 0, askSession: false, grace: 5, breakEvery: 0, breakLen: 5 });
+        assert.deepStrictEqual(s.config, { daily: 0, grace: 5, breakEvery: 0, breakLen: 5 });
         assert.strictEqual(s.pin, null);
         assert.strictEqual(s.usedSec, 0);
         assert.strictEqual(s.session, null);
@@ -322,7 +382,7 @@ test('state: bad data falls back to defaults, the newer copy wins, JSON round tr
     assert.strictEqual(core.pickNewer(null, { savedAt: 5, usedSec: 2 }).usedSec, 2);
     assert.strictEqual(core.pickNewer(undefined, null).usedSec, 0);
 
-    const m = make({ daily: 60, askSession: true, breakEvery: 30 });
+    const m = make({ daily: 60, breakEvery: 30 });
     m.startSession(30, T0);
     run(m, T0, 600);
     const copy = core.sanitize(JSON.parse(JSON.stringify(m.state())));

@@ -32,8 +32,8 @@
             try { return JSON.parse(win.localStorage.getItem(STORAGE_KEY)); } catch (e) { return null; }
         }
 
-        // One id per start of the app; a reload inside the app keeps it, so the
-        // session goes on without asking again.
+        // One id per start of the app; a reload inside the app keeps it, so a
+        // session without a limit lasts until the app is closed.
         function launchId() {
             if (host.launchId) return String(host.launchId);
             try {
@@ -54,7 +54,7 @@
 
         var view = { mode: 'off' };
         var stack = [];         // screens a person opened: PIN pad, session length, settings
-        var base = null;        // the screen a limit demands: prompt, locked, break
+        var base = null;        // the screen a limit demands: locked, break
         var blocking = false;
         var blockedBy = null;   // the mode of the limit screen that is, or just was, up
         var acting = false;     // true while a step runs because a person chose something
@@ -212,16 +212,14 @@
                     var c = model.config();
                     var list = [
                         option('optDaily', 'daily', core.DAILY, minutes),
-                        {
-                            label: t('optAsk'),
-                            value: c.askSession ? t('on') : t('off'),
-                            change: function () { model.setConfig({ askSession: !c.askSession }, now()); commit(); }
-                        },
+                        { label: t('optSession'), value: sessionValue(), run: sessionScreen },
                         option('optGrace', 'grace', core.GRACE, function (n) { return t('upTo', { n: n }); }),
                         option('optBreakEvery', 'breakEvery', core.BREAK_EVERY, minutes),
                         option('optBreakLen', 'breakLen', core.BREAK_LEN, minutes)
                     ];
-                    if (c.daily) {
+                    // A session does not look at today's limit, so adding to it
+                    // would change nothing on screen.
+                    if (c.daily && !model.hasSession()) {
                         list.push({ label: t('addToday'), run: function () { model.addToday(15, now()); commit(); ui.toast(t('added')); } });
                     }
                     list.push({ label: t('changePin'), run: function () { choosePin(function () { }); } });
@@ -236,18 +234,54 @@
             if (model.hasPin()) askPin(settingsScreen); else choosePin(settingsScreen);
         }
 
+        function sessionValue() {
+            if (!model.hasSession()) return t('off');
+            if (view.unlimited) return t('noLimit');
+            return view.sessionRemainingSec > 0 ? t('minLeft', { n: minutesUp(view.sessionRemainingSec) }) : t('sessionOver');
+        }
+
+        // Asks once more before a session goes past what is left of today.
+        function confirmPastDaily(minutes, adding, then) {
+            var left = model.pastDaily(minutes, adding);
+            if (left === null) return then();
+            push(menu({
+                title: function () { return t('pastTitle'); },
+                sub: function () { return t('pastSub', { n: left }); },
+                back: pop,
+                items: function () {
+                    return [
+                        { label: t('pastNo'), run: pop },
+                        { label: t('pastYes'), run: function () { pop(); then(); } }
+                    ];
+                }
+            }));
+        }
+
         function sessionScreen() {
             push(menu({
                 title: function () { return t('chooseTitle'); },
-                sub: function () { return view.dailyRemainingSec !== null && view.dailyRemainingSec !== undefined ? t('todayLeft', { n: minutesUp(view.dailyRemainingSec) }) : ''; },
+                sub: function () { return t('chooseSub'); },
                 back: pop,
                 items: function () {
-                    function begin(n) {
-                        return function () { model.startSession(n, now()); stack = []; commit(); };
+                    function begin(n, label) {
+                        return {
+                            label: label,
+                            run: function () {
+                                confirmPastDaily(n, false, function () {
+                                    model.startSession(n, now());
+                                    stack = [];
+                                    commit();
+                                    ui.toast(t('sessionStarted', { length: label }));
+                                });
+                            }
+                        };
                     }
                     var list = [];
-                    for (var i = 0; i < core.SESSION.length; i++) list.push({ label: t('minutes', { n: core.SESSION[i] }), run: begin(core.SESSION[i]) });
-                    list.push({ label: t('unlimited'), run: begin(0) });
+                    for (var i = 0; i < core.SESSION.length; i++) list.push(begin(core.SESSION[i], t('minutes', { n: core.SESSION[i] })));
+                    list.push(begin(0, t('unlimited')));
+                    if (model.hasSession()) {
+                        list.push({ label: t('endSession'), run: function () { model.endSession(now()); stack = []; commit(); ui.toast(t('sessionEnded')); } });
+                    }
                     return list;
                 }
             }));
@@ -258,37 +292,27 @@
 
         function baseScreen(mode) {
             var def;
-            if (mode === 'prompt') {
-                def = {
-                    title: function () { return t('promptTitle'); },
-                    sub: function () {
-                        var left = view.dailyRemainingSec;
-                        return t('promptSub') + (left !== null && left !== undefined ? ' ' + t('todayLeft', { n: minutesUp(left) }) + '.' : '');
-                    },
-                    items: function () {
-                        var list = [];
-                        if (view.resumable) {
-                            list.push({
-                                label: t('resume'),
-                                value: t('minLeft', { n: minutesUp(view.sessionRemainingSec) }),
-                                run: function () { model.resumeSession(now()); commit(); }
+            if (mode === 'locked') {
+                var more = function (n) {
+                    return {
+                        label: t('addMinutes', { n: n }),
+                        value: t('parentPin'),
+                        run: function () {
+                            askPin(function () {
+                                confirmPastDaily(n, true, function () { model.extend(n, now()); commit(); });
                             });
                         }
-                        list.push({ label: t('newSession'), value: t('parentPin'), run: function () { askPin(sessionScreen); } });
-                        list.push(settingsRow(), exitRow());
-                        return list;
-                    }
-                };
-            } else if (mode === 'locked') {
-                var more = function (n) {
-                    return { label: t('addMinutes', { n: n }), value: t('parentPin'), run: function () { askPin(function () { model.extend(n, now()); commit(); }); } };
+                    };
                 };
                 def = {
                     title: function () { return t('lockedTitle'); },
                     sub: function () {
                         return view.reason === 'daily' ? t('lockedDaily', { used: model.usedMinutes(), limit: model.dailyLimitMinutes() }) : t('lockedSession');
                     },
-                    items: function () { return [more(5), more(15), settingsRow(), exitRow()]; }
+                    items: function () {
+                        var session = { label: t('newSession'), value: t('parentPin'), run: function () { askPin(sessionScreen); } };
+                        return [more(5), more(15), session, settingsRow(), exitRow()];
+                    }
                 };
             } else {
                 def = {
@@ -315,7 +339,7 @@
             ui.chip(view.mode === 'grace' ? t('graceChip', { t: clock(view.graceSec) }) : null);
 
             var wasBlocking = blocking;
-            blocking = view.mode === 'prompt' || view.mode === 'locked' || view.mode === 'break';
+            blocking = view.mode === 'locked' || view.mode === 'break';
             if (!blocking) base = null;
             else if (!base || base.mode !== view.mode) base = baseScreen(view.mode);
             if (blocking) {
