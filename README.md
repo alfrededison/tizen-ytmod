@@ -24,6 +24,10 @@ npm run push -- dist/ytmod-unsigned.wgt             # the Installer re-signs it 
 
 Open **YT Mod**. A splash shows for 1.5 s, then YouTube opens with a short "YT Mod: TizenTube x.y.z + Screen Time x.y.z" toast in the corner.
 
+| Splash | Userscript source |
+| --- | --- |
+| ![YT Mod splash: what will be loaded, a progress bar and the keys](docs/screenshots/splash.png) | ![Userscript source: bundled, latest from npm, or a specific TizenTube version](docs/screenshots/userscript-source.png) |
+
 - **▼ or RED on the splash** opens [*Modules*](#modules).
 - **▲ or GREEN on the splash** opens *Userscript source*:
   - **Bundled** (default): the TizenTube build pinned into the package. Works offline and never changes behind your back.
@@ -31,6 +35,8 @@ Open **YT Mod**. A splash shows for 1.5 s, then YouTube opens with a short "YT M
   - **A specific version**: roll back to a release that worked when a new one breaks. Also cached.
   If npm can't be reached, it falls back to the cached copy, then to the bundled one, and the toast says so.
 - **If anything fails**, the app shows each step with ✓/✗ and the log instead of a blank screen: OK retries, GREEN opens the userscript source, RED the modules, BACK exits.
+
+  <img src="docs/screenshots/could-not-start.png" width="480" alt="YT Mod could not start: Developer Mode has the wrong host IP; the launch steps and the log are listed below">
 
 TizenTube's own settings live inside YouTube as before (its menu in the YouTube sidebar).
 
@@ -43,11 +49,19 @@ TizenTube's own settings live inside YouTube as before (its menu in the YouTube 
 
 Once Screen Time has a parent PIN, this screen asks for it: otherwise switching the module off would be the way around it.
 
+| Modules | Screen Time version |
+| --- | --- |
+| ![Modules: Screen Time, a custom module, and Add a module](docs/screenshots/modules.png) | ![Screen Time: off, bundled, latest from GitHub, or a specific release](docs/screenshots/screen-time-version.png) |
+| **Parent PIN** | **Add a module** |
+| ![Parent PIN pad protecting the modules](docs/screenshots/modules-pin.png) | ![Add a module: a field for the https address of a .js file](docs/screenshots/add-module.png) |
+
 ### Screen Time
 
 Limits how long YouTube can be watched. Everything is set up **inside YouTube**: press the **YELLOW** button, or open YouTube's *Settings* and choose *Screen Time*. The first time, it asks you to choose a 4-digit parent PIN; until then nothing is limited.
 
-<img src="docs/screenshots/settings.png" width="640" alt="Screen Time settings: daily limit, viewing session, let the current video finish, eye breaks, add 15 minutes, change PIN">
+| The first time | Settings | Starting a session |
+| --- | --- | --- |
+| ![Choose a 4-digit parent PIN](docs/screenshots/choose-pin.png) | ![Screen Time settings: daily limit, viewing session, let the current video finish, eye breaks, add 15 minutes, change PIN](docs/screenshots/settings.png) | ![Session length: 15, 30, 45 or 60 minutes, or no limit this time](docs/screenshots/session-length.png) |
 
 | Setting | What it does |
 | --- | --- |
@@ -70,7 +84,7 @@ What a child sees is drawn with a little alarm clock with a face, whose rim is t
 | --- | --- |
 | ![Lock screen: Time's up! with the clock asleep, and more time behind the parent PIN](docs/screenshots/locked.jpg) | ![Eye break screen with a large countdown, 4:34](docs/screenshots/eye-break.jpg) |
 
-<sub>Screenshots of Screen Time 0.3.1 in desktop Chrome, over a drawn stand-in for a video.</sub>
+<sub>All screenshots here were taken in desktop Chrome (YT Mod 0.3.0, Screen Time 0.3.1); behind Screen Time is a drawn stand-in for a video.</sub>
 
 The lock screen stops the video, takes every key and offers **+5 / +15 minutes** and a new session (parent PIN), the settings, and leaving YouTube. Five wrong PINs lock the pad for a minute; the count is saved, so restarting YouTube or the TV gives no new tries.
 
