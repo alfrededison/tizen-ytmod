@@ -227,21 +227,21 @@
         // Kept small, about a twelfth of the screen high: it stays up for minutes
         // over the video. The type is as small as can be read from a sofa.
         function makeCard() {
-            var node = el('div', 'display:flex;align-items:center;margin-bottom:1.2vh;padding:.4vh 2vh .4vh .9vh;border-radius:5vh;' +
+            var node = el('div', 'display:flex;align-items:center;margin-bottom:1.2vh;padding:.7vh 3vh .7vh 1.3vh;border-radius:5vh;' +
                 'background:#fffaf0;border:.35vh solid #fff;box-shadow:0 .4vh 0 rgba(0,0,0,.25),0 .8vh 1.8vh rgba(0,0,0,.4)');
             node.className = 'ytmod-st-timer';
             // Two boxes, as an element runs one movement at a time: the outer
             // one bobs all along, the inner one wobbles and bounces.
             var bob = el('div', 'flex:none');
             var jolt = el('div', '');
-            var b = buddy(6.5);
+            var b = buddy(6.3);
             jolt.appendChild(b.node);
             bob.appendChild(jolt);
-            var text = el('div', 'margin-left:1.1vh');
-            var caption = el('div', 'max-width:40vh;font-size:1.9vh;font-weight:bold;line-height:1.2;color:#6c7090');
+            var text = el('div', 'margin-left:1.3vh');
+            var caption = el('div', 'max-width:40vh;font-size:1.9vh;font-weight:bold;line-height:1.1;color:#6c7090');
             caption.className = 'ytmod-st-caption';
             // One height whatever the type size, so the card keeps its shape.
-            var big = el('div', 'height:4.2vh;line-height:4.2vh;font-size:3.6vh;font-weight:bold;white-space:nowrap;color:' + INK);
+            var big = el('div', 'height:4vh;line-height:4.2vh;font-size:3.4vh;font-weight:bold;white-space:nowrap;color:' + INK);
             big.className = 'ytmod-st-big';
             // Scaled from its left edge, or a bouncing number would push into the buddy.
             big.style.webkitTransformOrigin = big.style.transformOrigin = 'left center';
@@ -295,7 +295,7 @@
             }
             if (c.big.textContent !== d.big) {
                 c.big.textContent = d.big;
-                c.big.style.fontSize = d.pop ? '4.2vh' : '3.6vh';
+                c.big.style.fontSize = d.pop ? '3.8vh' : '3.4vh';
                 if (d.pop && !fresh) {
                     move(c.big, [{ transform: 'scale(1.55)' }, { transform: 'scale(1)' }], 380, { easing: 'cubic-bezier(.3,1.6,.5,1)' });
                     move(c.jolt, [{ transform: 'scale(1.16)' }, { transform: 'scale(1)' }], 380, { easing: 'ease-out' });
