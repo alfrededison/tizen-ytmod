@@ -6,8 +6,8 @@
     var STRINGS = {
         en: {
             hintSetup: 'Screen Time is on. Press the YELLOW button to set viewing limits.',
-            capFive: 'Almost time to stop!',
-            bigFive: '5 minutes left',
+            capSoon: 'Almost time to stop!',
+            bigSoon: '{n} minutes left',
             capLast: 'Time is nearly up!',
             capBreak: 'Eye break coming up!',
             capGrace: 'Time\'s up! Let\'s finish this video',
@@ -64,8 +64,8 @@
         },
         vi: {
             hintSetup: 'Screen Time đang bật. Nhấn nút VÀNG để đặt giới hạn xem.',
-            capFive: 'Sắp hết giờ xem rồi nhé!',
-            bigFive: 'Còn 5 phút',
+            capSoon: 'Sắp hết giờ xem rồi nhé!',
+            bigSoon: 'Còn {n} phút',
             capLast: 'Sắp hết giờ rồi!',
             capBreak: 'Sắp đến giờ nghỉ mắt!',
             capGrace: 'Hết giờ rồi! Xem nốt video này nhé',

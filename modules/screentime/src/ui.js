@@ -154,9 +154,21 @@
             return true;
         }
 
+        // The buddy, or an empty box where it cannot be drawn: the card and,
+        // above all, the lock screen must come up without it.
+        function buddy(size) {
+            try {
+                var b = drawBuddy(size);
+                b.set('calm', 'happy', 1);
+                return b;
+            } catch (e) {
+                return { node: el('div', ''), set: function () { } };
+            }
+        }
+
         // The buddy, `size` vh wide. set(tone, mood, frac): frac is the share
         // of the rim still lit, 1 (all the time left) to 0.
-        function buddy(size) {
+        function drawBuddy(size) {
             var node = svg('svg', { viewBox: '-8 -12 116 120' });
             node.style.cssText = 'display:block;overflow:visible;width:' + size + 'vh;height:' + (size * 120 / 116).toFixed(2) + 'vh';
             // Feet, the knob on top and the two bells take the tone's colour.

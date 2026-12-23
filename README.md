@@ -56,7 +56,7 @@ Limits how long YouTube can be watched. Everything is set up **inside YouTube**:
 | Add 15 minutes to today | Raises today's daily limit. Not shown while there is a session, which does not look at that limit. |
 | Change PIN | |
 
-What a child sees is drawn with a little alarm clock with a face, whose rim is the time left. A card at the top left of the screen (YouTube's and TizenTube's own toasts are at the top right) says so 5 minutes before the time is up, then counts the last minute down, the last ten seconds as numbers to count along with; the same before an eye break. While the current video may finish, the card stays and counts what is left of that. The clock is awake, startled, drowsy or asleep as the time goes, and sleeps on the lock screen; on the break screen it rests its eyes next to the countdown.
+What a child sees is drawn with a little alarm clock with a face, whose rim is the time left. A card at the top left of the screen (YouTube's and TizenTube's own toasts are at the top right) says so 5 minutes before the time is up, then counts the last minute down, the last ten seconds as numbers to count along with. The last minute before an eye break is counted down the same way; whichever comes first is shown. While the current video may finish, the card stays and counts what is left of that. The clock is awake, startled, drowsy or asleep as the time goes, and sleeps on the lock screen; on the break screen it rests its eyes next to the countdown.
 
 The lock screen stops the video, takes every key and offers **+5 / +15 minutes** and a new session (parent PIN), the settings, and leaving YouTube. Five wrong PINs lock the pad for a minute; the count is saved, so restarting YouTube or the TV gives no new tries.
 

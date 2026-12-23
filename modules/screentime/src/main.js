@@ -12,7 +12,9 @@
     var STORAGE_KEY = 'ytmod.screentime.v1';
     var LAUNCH_KEY = 'ytmod.screentime.launch';
     var SAVE_EVERY_TICKS = 30;
-    var HEADS_UP_MS = 8000;     // how long "5 minutes" and the reason for the grace stay up
+    // How long "5 minutes" and the reason for the grace stay up. Counted in ticks
+    // (seconds), not by the clock, which someone may set back meanwhile.
+    var HEADS_UP_TICKS = 8;
     var YELLOW = 405;
 
     function start(win) {
@@ -63,8 +65,8 @@
         var held = {};          // keys whose keydown we swallowed
         var ticks = 0;
         var dirty = null;       // state JSON the service has not fetched yet
-        var headsUpUntil = 0;   // real time until which "5 minutes" stays up
-        var graceFrom = 0;      // real time the grace began, 0 outside one
+        var headsUp = 0;        // ticks "5 minutes" still has to be on screen
+        var graceTicks = 0;     // ticks since the grace began, 0 outside one
         var graceTotal = 0;     // the longest the grace has been, for the rim
 
         function save() {
@@ -95,31 +97,36 @@
         // It follows the view, not the moment a warning fired, so it is also
         // right after a restart in the middle of a last minute.
         function counterCard() {
-            var real = Date.now();
             if (view.mode === 'grace') {
-                if (!graceFrom) graceFrom = real;
+                graceTicks++;
                 graceTotal = Math.max(graceTotal, view.graceSec);
                 // Said at the start and for the last minute; in between only
                 // the buddy and the time stay, out of the video's way.
-                var said = real - graceFrom < HEADS_UP_MS || view.graceSec <= 60;
+                var said = graceTicks <= HEADS_UP_TICKS || view.graceSec <= 60;
                 return {
                     tone: view.graceSec <= 10 ? 'last' : 'wind', mood: 'sleepy', frac: view.graceSec / graceTotal,
                     caption: said ? t('capGrace') : '', big: countdown(view.graceSec), pop: view.graceSec <= 10
                 };
             }
-            graceFrom = 0;
+            graceTicks = 0;
             graceTotal = 0;
             if (view.mode !== 'ok') return null;
             var left = view.remainingSec;
+            // More time was given, or nothing limits it any more.
+            if (left === null || left > 300) headsUp = 0;
+            // Whatever comes first is counted down.
+            var toBreak = view.breakInSec;
+            if (toBreak !== null && toBreak <= 60 && (left === null || toBreak < left)) {
+                return { tone: 'rest', mood: 'happy', frac: toBreak / 60, caption: t('capBreak'), big: countdown(toBreak), pop: toBreak <= 10 };
+            }
             if (left !== null && left <= 60) {
                 return { tone: left <= 10 ? 'last' : 'soon', mood: 'hurry', frac: left / 60, caption: t('capLast'), big: countdown(left), pop: left <= 10 };
             }
-            var toBreak = view.breakInSec;
-            if (toBreak !== null && toBreak <= 60) {
-                return { tone: 'rest', mood: 'happy', frac: toBreak / 60, caption: t('capBreak'), big: countdown(toBreak), pop: toBreak <= 10 };
-            }
-            if (left !== null && real < headsUpUntil) {
-                return { tone: 'calm', mood: 'happy', frac: Math.min(1, left / 300), caption: t('capFive'), big: t('bigFive'), pop: false };
+            // Only counted while it shows: a break counting down, or the break
+            // itself, puts it off and does not use it up.
+            if (headsUp > 0) {
+                headsUp--;
+                return { tone: 'calm', mood: 'happy', frac: left / 300, caption: t('capSoon'), big: t('bigSoon', { n: minutesUp(left) }), pop: false };
             }
             return null;
         }
@@ -389,10 +396,6 @@
 
         function step() {
             view = model.tick(now(), { visible: doc.visibilityState !== 'hidden', video: yt.videoInfo(win) });
-            // The last minute needs no warning of its own: the card counts it down.
-            if (view.warn === '5') headsUpUntil = Date.now() + HEADS_UP_MS;
-            ui.timer(counterCard());
-
             var wasBlocking = blocking;
             blocking = view.mode === 'locked' || view.mode === 'break';
             if (!blocking) base = null;
@@ -410,6 +413,11 @@
 
             if (model.takeEvent() || ++ticks % SAVE_EVERY_TICKS === 0) save();
             refresh();
+
+            // Last, so that nothing about the card can hold up the limits. The
+            // last minute needs no warning of its own: the card counts it down.
+            if (view.warn === '5') headsUp = HEADS_UP_TICKS;
+            ui.timer(counterCard());
         }
 
         // YouTube starts the next video on its own; keep it stopped while a

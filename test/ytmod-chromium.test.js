@@ -283,6 +283,74 @@ test('Screen Time: a card counts the last minute down, then the time the playing
     assert.strictEqual(await page.evaluate('document.querySelectorAll(".ytmod-st-timer").length'), 1, 'one card, changed in place');
 });
 
+// Runs as the userscript: notes every caption the countdown card has shown and
+// every full screen that came up, in order.
+const RECORDER = 'window.seen=[];new MutationObserver(function(){' +
+    'var c=document.querySelector(".ytmod-st-timer .ytmod-st-caption"),o=document.querySelector(".ytmod-st-title");' +
+    'var s=o?"["+o.textContent+"]":c?c.textContent:"";if(s&&s!==window.seen[window.seen.length-1])window.seen.push(s)' +
+    '}).observe(document.body,{childList:true,subtree:true,characterData:true});';
+const CARD = '(document.querySelector(".ytmod-st-timer") || { textContent: "" }).textContent';
+
+test('Screen Time: an eye break and the limit close together are each announced, the first one first', { skip: !CHROME && 'no Chromium found' }, async (t) => {
+    const scenes = [
+        // The five-minute mark falls into the break's last minute: told after the break.
+        [{ usedSec: 30 * 60 - 330, sinceBreakSec: 20 * 60 - 45 }, ['Eye break coming up!', '[Eye break]', 'Almost time to stop!', 'Time is nearly up!', '[Time\'s up!]']],
+        // Both in their last minute, the break first.
+        [{ usedSec: 30 * 60 - 55, sinceBreakSec: 20 * 60 - 25 }, ['Eye break coming up!', '[Eye break]', 'Time is nearly up!', '[Time\'s up!]']],
+        // Both in their last minute, the limit first.
+        [{ usedSec: 30 * 60 - 25, sinceBreakSec: 20 * 60 - 55 }, ['Time is nearly up!', '[Time\'s up!]']]
+    ];
+    for (const [usage, expected] of scenes) {
+        const state = screenTimeState({ daily: 30, breakEvery: 20, breakLen: 5 }, Object.assign({ lastActiveAt: noon() }, usage));
+        const run = await runWith(t, RECORDER, { html: WATCH_PAGE, screenTime: { state, scale: 50, base: noon() } });
+        if (!run) return;
+        const page = await openPage(t, run.port);
+        await page.until(MODE + ' === "locked"', 25000);
+        await page.until('window.seen[window.seen.length-1] === "[Time\'s up!]"');
+        assert.deepStrictEqual(await page.evaluate('window.seen'), expected);
+    }
+});
+
+test('Screen Time: the five-minute card goes when a parent adds time, and by itself even if the clock is set back', { skip: !CHROME && 'no Chromium found' }, async (t) => {
+    const FIVE = CARD + ' === "Almost time to stop!5 minutes left"';
+    const start = () => ({ html: WATCH_PAGE, screenTime: { state: screenTimeState({ daily: 30 }, { usedSec: 25 * 60 - 4 }), scale: 2, base: noon() } });
+    const added = await runWith(t, '', start());
+    if (!added) return;
+    let page = await openPage(t, added.port);
+    await page.until(FIVE);
+    await page.key(KEY.YELLOW, KEY.d(1), KEY.d(2), KEY.d(3), KEY.d(4), KEY.DOWN, KEY.DOWN, KEY.DOWN, KEY.DOWN, KEY.DOWN);
+    assert.strictEqual(await page.evaluate(FOCUS), 'Add 15 minutes to today');
+    await page.key(KEY.ENTER);
+    assert.deepStrictEqual(await page.evaluate('[window.__ytmodScreenTime.view().remainingSec > 15 * 60, ' + CARD + ']'), [true, '']);
+
+    const back = await runWith(t, '', start());
+    if (!back) return;
+    page = await openPage(t, back.port);
+    await page.until(FIVE);
+    await page.evaluate('var realNow = Date.now; Date.now = function () { return realNow() - 3600000; }; 0');
+    await page.until(CARD + ' === ""', 10000);
+    assert.strictEqual(await page.evaluate(MODE), 'ok');
+});
+
+test('Screen Time: a web engine that cannot move or draw the clock still gets the countdown and the lock screen', { skip: !CHROME && 'no Chromium found' }, async (t) => {
+    const broken = {
+        'no element.animate': ['delete Element.prototype.animate', true],
+        'no SVG': ['document.createElementNS = function () { throw new Error("no SVG") }', false]
+    };
+    for (const name of Object.keys(broken)) {
+        const [code, drawn] = broken[name];
+        const state = screenTimeState({ daily: 30 }, { usedSec: 30 * 60 - 40 });
+        const run = await runWith(t, '', { html: WATCH_PAGE.replace('<head>', '<head><script>' + code + '</script>'), screenTime: { state, scale: 10, base: noon() } });
+        if (!run) return;
+        const page = await openPage(t, run.port);
+        await page.until('/^Time is nearly up!(0:\\d\\d|\\d+)$/.test(' + CARD + ')');
+        assert.strictEqual(await page.evaluate('!!document.querySelector(".ytmod-st-timer svg")'), drawn, name);
+        await page.until(MODE + ' === "locked" && document.getElementById("v").paused');
+        await page.until(TITLE);
+        assert.deepStrictEqual(await page.evaluate('[' + TITLE + ', ' + FOCUS + ', ' + CARD + ', !!document.querySelector(".ytmod-st-hero svg")]'), ['Time\'s up!', '+5 minutes', '', drawn], name);
+    }
+});
+
 test('Screen Time: a lock that lifts by itself leaves the video paused; an eye break starts it again', { skip: !CHROME && 'no Chromium found' }, async (t) => {
     const PAUSED = 'document.getElementById("v").paused';
     const OVERLAY = '!!document.querySelector(".ytmod-st-overlay")';
@@ -307,6 +375,8 @@ test('Screen Time: a lock that lifts by itself leaves the video paused; an eye b
     page = await openPage(t, day.port);
     await page.until(MODE + ' === "break" && ' + PAUSED);
     assert.strictEqual(await page.evaluate(TITLE), 'Eye break');
+    assert.match(await page.evaluate('document.querySelector(".ytmod-st-overlay .ytmod-st-big").textContent'), /^[0-5]:\d\d$/, 'counted down in large type');
+    assert.strictEqual(await page.evaluate('!!document.querySelector(".ytmod-st-hero svg")'), true);
     await page.until(MODE + ' === "ok" && !' + OVERLAY + ' && !' + PAUSED, 15000);
 });
 
