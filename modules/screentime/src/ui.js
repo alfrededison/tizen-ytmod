@@ -224,22 +224,24 @@
             return { node: node, set: set };
         }
 
+        // Kept small, about a twelfth of the screen high: it stays up for minutes
+        // over the video. The type is as small as can be read from a sofa.
         function makeCard() {
-            var node = el('div', 'display:flex;align-items:center;margin-bottom:1.8vh;padding:1.1vh 4.2vh 1.1vh 1.8vh;border-radius:9vh;' +
-                'background:#fffaf0;border:.55vh solid #fff;box-shadow:0 .8vh 0 rgba(0,0,0,.25),0 1.6vh 3.4vh rgba(0,0,0,.45)');
+            var node = el('div', 'display:flex;align-items:center;margin-bottom:1.2vh;padding:.4vh 2vh .4vh .9vh;border-radius:5vh;' +
+                'background:#fffaf0;border:.35vh solid #fff;box-shadow:0 .4vh 0 rgba(0,0,0,.25),0 .8vh 1.8vh rgba(0,0,0,.4)');
             node.className = 'ytmod-st-timer';
             // Two boxes, as an element runs one movement at a time: the outer
             // one bobs all along, the inner one wobbles and bounces.
             var bob = el('div', 'flex:none');
             var jolt = el('div', '');
-            var b = buddy(13);
+            var b = buddy(6.5);
             jolt.appendChild(b.node);
             bob.appendChild(jolt);
-            var text = el('div', 'margin-left:2.2vh');
-            var caption = el('div', 'max-width:52vh;font-size:2.6vh;font-weight:bold;line-height:1.25;color:#6c7090');
+            var text = el('div', 'margin-left:1.1vh');
+            var caption = el('div', 'max-width:40vh;font-size:1.9vh;font-weight:bold;line-height:1.2;color:#6c7090');
             caption.className = 'ytmod-st-caption';
             // One height whatever the type size, so the card keeps its shape.
-            var big = el('div', 'height:7.4vh;line-height:7.4vh;font-size:6vh;font-weight:bold;white-space:nowrap;color:' + INK);
+            var big = el('div', 'height:4.2vh;line-height:4.2vh;font-size:3.6vh;font-weight:bold;white-space:nowrap;color:' + INK);
             big.className = 'ytmod-st-big';
             // Scaled from its left edge, or a bouncing number would push into the buddy.
             big.style.webkitTransformOrigin = big.style.transformOrigin = 'left center';
@@ -247,7 +249,7 @@
             text.appendChild(big);
             node.appendChild(bob);
             node.appendChild(text);
-            move(bob, [{ transform: 'translateY(.35vh)' }, { transform: 'translateY(-.45vh)' }],
+            move(bob, [{ transform: 'translateY(.2vh)' }, { transform: 'translateY(-.2vh)' }],
                 900, { iterations: Infinity, direction: 'alternate', easing: 'ease-in-out' });
             return { node: node, buddy: b, jolt: jolt, caption: caption, big: big, tone: null };
         }
@@ -293,7 +295,7 @@
             }
             if (c.big.textContent !== d.big) {
                 c.big.textContent = d.big;
-                c.big.style.fontSize = d.pop ? '7.4vh' : '6vh';
+                c.big.style.fontSize = d.pop ? '4.2vh' : '3.6vh';
                 if (d.pop && !fresh) {
                     move(c.big, [{ transform: 'scale(1.55)' }, { transform: 'scale(1)' }], 380, { easing: 'cubic-bezier(.3,1.6,.5,1)' });
                     move(c.jolt, [{ transform: 'scale(1.16)' }, { transform: 'scale(1)' }], 380, { easing: 'ease-out' });
