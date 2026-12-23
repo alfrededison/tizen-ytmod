@@ -47,6 +47,8 @@ Once Screen Time has a parent PIN, this screen asks for it: otherwise switching 
 
 Limits how long YouTube can be watched. Everything is set up **inside YouTube**: press the **YELLOW** button, or open YouTube's *Settings* and choose *Screen Time*. The first time, it asks you to choose a 4-digit parent PIN; until then nothing is limited.
 
+<img src="docs/screenshots/settings.png" width="640" alt="Screen Time settings: daily limit, viewing session, let the current video finish, eye breaks, add 15 minutes, change PIN">
+
 | Setting | What it does |
 | --- | --- |
 | Daily limit | 30–180 minutes a day. Usage is counted while YouTube is on screen (browsing included), not while the TV sleeps. |
@@ -57,6 +59,18 @@ Limits how long YouTube can be watched. Everything is set up **inside YouTube**:
 | Change PIN | |
 
 What a child sees is drawn with a little alarm clock with a face, whose rim is the time left. A card at the top left of the screen (YouTube's and TizenTube's own toasts are at the top right) says so 5 minutes before the time is up, then counts the last minute down, the last ten seconds as numbers to count along with. The last minute before an eye break is counted down the same way; whichever comes first is shown. While the current video may finish, the card stays and counts what is left of that. The clock is awake, startled, drowsy or asleep as the time goes, and sleeps on the lock screen; on the break screen it rests its eyes next to the countdown.
+
+| 5 minutes before | The last minute | The last ten seconds |
+| --- | --- | --- |
+| ![Card: Almost time to stop! 5 minutes left](docs/screenshots/card-5-minutes.png) | ![Card: Time is nearly up! 0:44](docs/screenshots/card-last-minute.png) | ![Card: Time is nearly up! 7](docs/screenshots/card-last-seconds.png) |
+| **While the video may finish** | **Before an eye break** | |
+| ![Card: Time's up! Let's finish this video, 4:57](docs/screenshots/card-finish-video.png) | ![Card: Eye break coming up! 0:31](docs/screenshots/card-eye-break.png) | |
+
+| Lock screen | Eye break |
+| --- | --- |
+| ![Lock screen: Time's up! with the clock asleep, and more time behind the parent PIN](docs/screenshots/locked.jpg) | ![Eye break screen with a large countdown, 4:34](docs/screenshots/eye-break.jpg) |
+
+<sub>Screenshots of Screen Time 0.3.1 in desktop Chrome, over a drawn stand-in for a video.</sub>
 
 The lock screen stops the video, takes every key and offers **+5 / +15 minutes** and a new session (parent PIN), the settings, and leaving YouTube. Five wrong PINs lock the pad for a minute; the count is saved, so restarting YouTube or the TV gives no new tries.
 
@@ -153,10 +167,15 @@ git tag v0.2.0 && git push origin v0.2.0
 
 The workflow (`.github/workflows/release.yml`) fails if the tag doesn't match the version, runs the tests, builds and publishes the release. YT Mod releases are the repo's *Latest*, so `alfrededison/tizen-ytmod` in the Installer means the app; Screen Time releases carry only `screentime.js`, which YT Mod finds by tag on the TV.
 
-## Things still to verify on a real TV
+## Tested on
 
-- Which host the DevTools port answers on (it tries 127.0.0.1, then the TV's LAN IP), and that `Page.setBypassCSP` and key registration behave as in TizenTube's injector.
-- Screen Time has only run in desktop Chrome so far, including on the real `youtube.com/tv` page, where its Settings entry appears and opens with and without TizenTube. Still to see on a TV: that entry on the TV's older web engine, that *Exit YouTube* closes the app from the youtube.com page, that the language follows the TV, how the alarm clock looks and moves there (it is SVG and moves with `element.animate()`; a web engine without that shows it still), and the on-screen keyboard in *Add a module…*.
+**Samsung The Frame (2022)**. These could only be checked on a real TV, and work there:
+
+- The launch: the DevTools port answers, and `Page.setBypassCSP` and key registration behave as in TizenTube's injector.
+- Screen Time: its entry in YouTube's Settings, *Exit YouTube* closing the app from the youtube.com page, the language following the TV, and the alarm clock's look and movement.
+- The on-screen keyboard in *Add a module…*.
+
+Other models and Tizen versions have not been tried yet. On a web engine without `element.animate()` the alarm clock is shown still; everything else works the same.
 
 ## Credits & license
 
