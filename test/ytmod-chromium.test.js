@@ -231,6 +231,7 @@ test('Screen Time: at the limit the video stops and keys stay with the lock scre
     await page.until(MODE + ' === "locked" && document.getElementById("v").paused');
     assert.strictEqual(await page.evaluate(TITLE), 'Time\'s up!');
     assert.strictEqual(await page.evaluate(FOCUS), '+5 minutes');
+    assert.strictEqual(await page.evaluate('!!document.querySelector(".ytmod-st-hero svg") && !document.querySelector(".ytmod-st-timer")'), true, 'the buddy heads the lock screen; the countdown card is gone');
 
     await page.key(KEY.DOWN);
     assert.strictEqual(await page.evaluate(FOCUS), '+15 minutes');
@@ -259,6 +260,27 @@ test('Screen Time: at the limit the video stops and keys stay with the lock scre
     const end = Date.now() + 3000;
     while (Date.now() < end && !(run.modState.get().extraSec > 0)) await new Promise((r) => setTimeout(r, 50));
     assert.ok(run.modState.get().extraSec >= 299, JSON.stringify(run.modState.get()));
+});
+
+test('Screen Time: a card counts the last minute down, then the time the playing video may still take', { skip: !CHROME && 'no Chromium found' }, async (t) => {
+    const CAPTION = '(document.querySelector(".ytmod-st-timer .ytmod-st-caption") || {}).textContent';
+    const BIG = '(document.querySelector(".ytmod-st-timer .ytmod-st-big") || {}).textContent';
+    // 50 seconds of today's 30 minutes are left: 5 s at 10x.
+    const state = screenTimeState({ daily: 30, grace: 3 }, { usedSec: 30 * 60 - 50 });
+    const run = await runWith(t, '', { html: WATCH_PAGE, screenTime: { state, scale: 10, base: noon() } });
+    if (!run) return;
+    const page = await openPage(t, run.port);
+
+    await page.until(MODE + ' === "ok" && ' + CAPTION + ' === "Time is nearly up!"');
+    assert.match(await page.evaluate(BIG), /^(0:[1-5]\d|\d|10)$/);
+    assert.strictEqual(await page.evaluate('!!document.querySelector(".ytmod-st-timer svg")'), true, 'drawn with the buddy');
+    // The last ten seconds are plain numbers.
+    await page.until('/^\\d$/.test(' + BIG + ')', 10000);
+
+    await page.until(MODE + ' === "grace" && ' + CAPTION + ' === "Time\'s up! Let\'s finish this video"', 10000);
+    assert.match(await page.evaluate(BIG), /^[23]:\d\d$/);
+    assert.strictEqual(await page.evaluate('document.getElementById("v").paused || !!document.querySelector(".ytmod-st-overlay")'), false, 'the video goes on, nothing covers it');
+    assert.strictEqual(await page.evaluate('document.querySelectorAll(".ytmod-st-timer").length'), 1, 'one card, changed in place');
 });
 
 test('Screen Time: a lock that lifts by itself leaves the video paused; an eye break starts it again', { skip: !CHROME && 'no Chromium found' }, async (t) => {

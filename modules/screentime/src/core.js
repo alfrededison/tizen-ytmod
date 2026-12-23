@@ -6,7 +6,8 @@
  * the mode the UI must show:
  *
  *   off     no PIN yet: nothing is limited
- *   ok      watching; remainingSec is null when nothing limits it
+ *   ok      watching; remainingSec is null when nothing limits it, and
+ *           breakInSec is null when no eye break is coming
  *   grace   time is up but the current video may finish
  *   locked  time is up (reason: 'session' | 'daily')
  *   break   eye break until breakRemainingSec runs out
@@ -253,7 +254,7 @@
             return {
                 mode: 'off', reason: null, warn: null,
                 remainingSec: null, dailyRemainingSec: null, sessionRemainingSec: null,
-                breakRemainingSec: 0, graceSec: 0, unlimited: false
+                breakRemainingSec: 0, breakInSec: null, graceSec: 0, unlimited: false
             };
         }
 
@@ -341,6 +342,7 @@
                     view.breakRemainingSec = s.config.breakLen * 60;
                     return view;
                 }
+                view.breakInSec = untilBreak;
                 if (untilBreak > 60) rt.breakWarned = false;
                 else if (!rt.breakWarned) { rt.breakWarned = true; view.warn = 'break'; }
             }

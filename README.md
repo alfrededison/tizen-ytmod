@@ -56,7 +56,9 @@ Limits how long YouTube can be watched. Everything is set up **inside YouTube**:
 | Add 15 minutes to today | Raises today's daily limit. Not shown while there is a session, which does not look at that limit. |
 | Change PIN | |
 
-A toast at the top left of the screen (YouTube's and TizenTube's own are at the top right) warns 5 minutes and 1 minute before the time is up, and 1 minute before a break. The lock screen stops the video, takes every key and offers **+5 / +15 minutes** and a new session (parent PIN), the settings, and leaving YouTube. Five wrong PINs lock the pad for a minute; the count is saved, so restarting YouTube or the TV gives no new tries.
+What a child sees is drawn with a little alarm clock with a face, whose rim is the time left. A card at the top left of the screen (YouTube's and TizenTube's own toasts are at the top right) says so 5 minutes before the time is up, then counts the last minute down, the last ten seconds as numbers to count along with; the same before an eye break. While the current video may finish, the card stays and counts what is left of that. The clock is awake, startled, drowsy or asleep as the time goes, and sleeps on the lock screen; on the break screen it rests its eyes next to the countdown.
+
+The lock screen stops the video, takes every key and offers **+5 / +15 minutes** and a new session (parent PIN), the settings, and leaving YouTube. Five wrong PINs lock the pad for a minute; the count is saved, so restarting YouTube or the TV gives no new tries.
 
 When a parent unlocks, the video goes on. When a lock lifts by itself (the limit was used up and a new day begins), the video stays paused until someone plays it.
 
@@ -154,7 +156,7 @@ The workflow (`.github/workflows/release.yml`) fails if the tag doesn't match th
 ## Things still to verify on a real TV
 
 - Which host the DevTools port answers on (it tries 127.0.0.1, then the TV's LAN IP), and that `Page.setBypassCSP` and key registration behave as in TizenTube's injector.
-- Screen Time has only run in desktop Chrome so far, including on the real `youtube.com/tv` page, where its Settings entry appears and opens with and without TizenTube. Still to see on a TV: that entry on the TV's older web engine, that *Exit YouTube* closes the app from the youtube.com page, that the language follows the TV, and the on-screen keyboard in *Add a module…*.
+- Screen Time has only run in desktop Chrome so far, including on the real `youtube.com/tv` page, where its Settings entry appears and opens with and without TizenTube. Still to see on a TV: that entry on the TV's older web engine, that *Exit YouTube* closes the app from the youtube.com page, that the language follows the TV, how the alarm clock looks and moves there (it is SVG and moves with `element.animate()`; a web engine without that shows it still), and the on-screen keyboard in *Add a module…*.
 
 ## Credits & license
 

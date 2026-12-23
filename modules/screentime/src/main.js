@@ -12,6 +12,7 @@
     var STORAGE_KEY = 'ytmod.screentime.v1';
     var LAUNCH_KEY = 'ytmod.screentime.launch';
     var SAVE_EVERY_TICKS = 30;
+    var HEADS_UP_MS = 8000;     // how long "5 minutes" and the reason for the grace stay up
     var YELLOW = 405;
 
     function start(win) {
@@ -62,6 +63,9 @@
         var held = {};          // keys whose keydown we swallowed
         var ticks = 0;
         var dirty = null;       // state JSON the service has not fetched yet
+        var headsUpUntil = 0;   // real time until which "5 minutes" stays up
+        var graceFrom = 0;      // real time the grace began, 0 outside one
+        var graceTotal = 0;     // the longest the grace has been, for the rim
 
         function save() {
             var json;
@@ -78,6 +82,48 @@
             return Math.floor(sec / 60) + ':' + (s < 10 ? '0' : '') + s;
         }
 
+        // Counting down: the last ten seconds are plain numbers a child can
+        // count along with.
+        function countdown(sec) {
+            sec = Math.max(0, Math.ceil(sec));
+            return sec <= 10 ? String(sec) : clock(sec);
+        }
+
+        // ---- the countdown card ---------------------------------------------------
+
+        // What the card in the corner shows right now (see ui.timer), or null.
+        // It follows the view, not the moment a warning fired, so it is also
+        // right after a restart in the middle of a last minute.
+        function counterCard() {
+            var real = Date.now();
+            if (view.mode === 'grace') {
+                if (!graceFrom) graceFrom = real;
+                graceTotal = Math.max(graceTotal, view.graceSec);
+                // Said at the start and for the last minute; in between only
+                // the buddy and the time stay, out of the video's way.
+                var said = real - graceFrom < HEADS_UP_MS || view.graceSec <= 60;
+                return {
+                    tone: view.graceSec <= 10 ? 'last' : 'wind', mood: 'sleepy', frac: view.graceSec / graceTotal,
+                    caption: said ? t('capGrace') : '', big: countdown(view.graceSec), pop: view.graceSec <= 10
+                };
+            }
+            graceFrom = 0;
+            graceTotal = 0;
+            if (view.mode !== 'ok') return null;
+            var left = view.remainingSec;
+            if (left !== null && left <= 60) {
+                return { tone: left <= 10 ? 'last' : 'soon', mood: 'hurry', frac: left / 60, caption: t('capLast'), big: countdown(left), pop: left <= 10 };
+            }
+            var toBreak = view.breakInSec;
+            if (toBreak !== null && toBreak <= 60) {
+                return { tone: 'rest', mood: 'happy', frac: toBreak / 60, caption: t('capBreak'), big: countdown(toBreak), pop: toBreak <= 10 };
+            }
+            if (left !== null && real < headsUpUntil) {
+                return { tone: 'calm', mood: 'happy', frac: Math.min(1, left / 300), caption: t('capFive'), big: t('bigFive'), pop: false };
+            }
+            return null;
+        }
+
         // ---- screens ------------------------------------------------------------
 
         function top() { return stack.length ? stack[stack.length - 1] : base; }
@@ -89,7 +135,8 @@
             ui.show(screen ? screen.describe() : null);
         }
 
-        // def: { title(), sub(), items() -> [{ label, value, run(), change(dir) }], hint, back() }
+        // def: { title(), sub(), items() -> [{ label, value, run(), change(dir) }], hint, back(),
+        //        hero() -> the buddy heading the screen, see ui.show }
         function menu(def) {
             var m = { focus: 0 };
             m.describe = function () {
@@ -97,7 +144,10 @@
                 if (m.focus > items.length - 1) m.focus = items.length - 1;
                 var rows = [];
                 for (var i = 0; i < items.length; i++) rows.push({ label: items[i].label, value: items[i].value || '' });
-                return { type: 'menu', title: def.title(), sub: def.sub ? def.sub() : '', items: rows, focus: m.focus, hint: def.hint || t('menuHint') };
+                return {
+                    type: 'menu', title: def.title(), sub: def.sub ? def.sub() : '', items: rows, focus: m.focus,
+                    hint: def.hint || t('menuHint'), hero: def.hero ? def.hero() : null
+                };
             };
             m.key = function (k) {
                 var items = def.items();
@@ -305,6 +355,7 @@
                     };
                 };
                 def = {
+                    hero: function () { return { tone: 'night', mood: 'sleep', frac: 0 }; },
                     title: function () { return t('lockedTitle'); },
                     sub: function () {
                         return view.reason === 'daily' ? t('lockedDaily', { used: model.usedMinutes(), limit: model.dailyLimitMinutes() }) : t('lockedSession');
@@ -316,8 +367,11 @@
                 };
             } else {
                 def = {
+                    hero: function () {
+                        return { tone: 'rest', mood: 'rest', frac: view.breakRemainingSec / (model.config().breakLen * 60), big: clock(view.breakRemainingSec) };
+                    },
                     title: function () { return t('breakTitle'); },
-                    sub: function () { return t('breakSub', { t: clock(view.breakRemainingSec) }); },
+                    sub: function () { return t('breakSub'); },
                     items: function () {
                         return [
                             { label: t('skipBreak'), value: t('parentPin'), run: function () { askPin(function () { model.skipBreak(now()); commit(); }); } },
@@ -335,8 +389,9 @@
 
         function step() {
             view = model.tick(now(), { visible: doc.visibilityState !== 'hidden', video: yt.videoInfo(win) });
-            if (view.warn) ui.toast(t(view.warn === '5' ? 'warn5' : view.warn === '1' ? 'warn1' : 'warnBreak'));
-            ui.chip(view.mode === 'grace' ? t('graceChip', { t: clock(view.graceSec) }) : null);
+            // The last minute needs no warning of its own: the card counts it down.
+            if (view.warn === '5') headsUpUntil = Date.now() + HEADS_UP_MS;
+            ui.timer(counterCard());
 
             var wasBlocking = blocking;
             blocking = view.mode === 'locked' || view.mode === 'break';

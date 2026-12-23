@@ -99,6 +99,7 @@ test('session: while it runs the daily limit and eye breaks do not apply, and it
     r = run(m, r.end, 59 * 60);
     assert.deepStrictEqual([r.view.mode, r.view.remainingSec, r.view.sessionRemainingSec], ['ok', 60, 60]);
     assert.deepStrictEqual(r.warns, ['5', '1'], 'its own warnings, none for a break');
+    assert.strictEqual(r.view.breakInSec, null);
     assert.strictEqual(m.usedMinutes(), 19);
     r = run(m, r.end, 61);
     assert.deepStrictEqual([r.view.mode, r.view.reason], ['locked', 'session']);
@@ -278,6 +279,7 @@ test('eye break: warned a minute before, not counted, ends by itself or with ski
     const m = make({ breakEvery: 20, breakLen: 5 });
     const a = run(m, T0, 19 * 60 + 30);
     assert.deepStrictEqual(a.warns, ['break']);
+    assert.strictEqual(a.view.breakInSec, 30, 'the seconds until the break, for the countdown');
     const b = run(m, a.end, 31);
     assert.strictEqual(b.view.mode, 'break');
     assert.ok(b.view.breakRemainingSec > 290 && b.view.breakRemainingSec <= 300);
