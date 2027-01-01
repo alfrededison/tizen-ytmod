@@ -9,6 +9,8 @@
             parentPin: 'parent PIN',
             settings: 'Settings…',
             settingsOf: 'Settings',
+            pinNone: 'not set',
+            pinSaved: 'YT Mod: PIN saved',
             exit: 'Exit YouTube',
             pinTitle: 'Parent PIN',
             pinNew: 'Choose a 4-digit parent PIN',
@@ -19,7 +21,7 @@
             pinHint: '▲▼◀▶ move · OK press · BACK cancel',
             off: 'Off',
             min: '{n} min',
-            changePin: 'Change PIN',
+            changePin: 'change',
             settingsHint: '▲▼ choose · ◀▶ or OK change · BACK close',
             menuHint: '▲▼ choose · OK select'
         },
@@ -27,6 +29,8 @@
             parentPin: 'PIN phụ huynh',
             settings: 'Cài đặt…',
             settingsOf: 'Cài đặt',
+            pinNone: 'chưa đặt',
+            pinSaved: 'YT Mod: đã lưu PIN',
             exit: 'Thoát YouTube',
             pinTitle: 'PIN phụ huynh',
             pinNew: 'Đặt PIN phụ huynh gồm 4 số',
@@ -37,7 +41,7 @@
             pinHint: '▲▼◀▶ di chuyển · OK bấm · BACK hủy',
             off: 'Tắt',
             min: '{n} phút',
-            changePin: 'Đổi PIN',
+            changePin: 'đổi',
             settingsHint: '▲▼ chọn · ◀▶ hoặc OK đổi · BACK đóng',
             menuHint: '▲▼ chọn · OK xác nhận'
         }

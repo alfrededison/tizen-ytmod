@@ -20,7 +20,6 @@ function seeded(seed) {
 
 function make(config, state) {
     const m = core.create({ state, random: seeded(7) });
-    if (!m.hasPin()) m.setPin('1234', T0, 'abcdef0123456789');
     if (config) m.setConfig(config, T0);
     return m;
 }
@@ -66,7 +65,7 @@ test('every level: the sum is right, stays in its range, and has four different 
 test('nothing is asked without a PIN, or with the interval off', () => {
     const noPin = core.create({});
     noPin.setConfig({ every: 5 }, T0);
-    assert.deepStrictEqual(run(noPin, T0, 600).view, { mode: 'off', dueInSec: null });
+    assert.deepStrictEqual(run(noPin, T0, 600, { on: false, visible: true }).view, { mode: 'off', dueInSec: null });
     const off = make();
     assert.strictEqual(off.config().every, 0, 'off until a parent chooses');
     assert.deepStrictEqual(run(off, T0, 600).view, { mode: 'ok', dueInSec: null });
@@ -154,21 +153,8 @@ test('settings: another interval starts afresh, another level asks another quest
     assert.deepStrictEqual(m.config(), { every: 0, level: 2 }, 'unknown values are refused');
 });
 
-test('PIN: another module\'s is taken over, and wrong tries still count', () => {
-    const m = make();
-    for (let i = 0; i < 4; i++) m.checkPin('0000', T0);
-    const other = core.create({});
-    other.setPin('9876', T0, '0123456789abcdef');
-    m.adoptPin(null, T0);
-    m.adoptPin({ scheme: 1, salt: 'x', hash: 'y' }, T0);
-    assert.strictEqual(restart(m).checkPin('1234', T0).ok, true, 'not a PIN: nothing changes');
-    m.adoptPin(other.state().pin, T0);
-    assert.deepStrictEqual(m.checkPin('1234', T0), { ok: false, lockedSec: 60 });
-    assert.deepStrictEqual(m.checkPin('9876', T0 + 60000), { ok: true });
-});
-
 test('state: bad data falls back to defaults', () => {
     const clean = core.sanitize(null);
-    for (const bad of [undefined, 5, 'x', [], { config: { every: 3, level: '2' }, due: true, sinceSec: -1, pin: {} }]) assert.deepStrictEqual(core.sanitize(bad), clean);
+    for (const bad of [undefined, 5, 'x', [], { config: { every: 3, level: '2' }, due: true, sinceSec: -1 }]) assert.deepStrictEqual(core.sanitize(bad), clean);
     assert.strictEqual(core.sanitize({ due: true, config: { every: 5 } }).due, true);
 });

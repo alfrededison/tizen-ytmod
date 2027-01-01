@@ -9,7 +9,7 @@
  * Two settings screens, one key each on the splash:
  *   ▲ / GREEN  where TizenTube comes from
  *   ▼ / RED    modules: Screen Time and Math Tube (on/off/version) and custom
- *              script URLs. Once one of them has a parent PIN, this screen
+ *              script URLs; and the parent PIN. Once it is set, this screen
  *              asks for it.
  */
 (function () {
@@ -39,6 +39,7 @@
     var listBack = null;        // what BACK does on the list screen
     var listToken = 0;          // changes whenever the list screen shows something else
     var listRedraw = null;      // rebuilds the modules list on screen from the current state: listRedraw(note)
+    var padToken = 0;           // changes whenever the PIN pad is for something else
     var modPin = null;          // the parent PIN, once entered for the Modules screens
     var adding = false;
     var lastState = null;
@@ -112,7 +113,6 @@
         $('statusHint').innerHTML = T('statusHint');
         $('settingsHint').innerHTML = T('listHint');
         $('pinHeading').textContent = T('pinHeading');
-        $('pinIntro').textContent = T('pinIntro');
         $('pinHint').innerHTML = T('pinHint');
         $('addHeading').textContent = T('addHeading');
         $('addIntro').textContent = T('addIntro');
@@ -306,20 +306,60 @@
         showModules();
     }
 
-    function askPin() {
+    // Returns a token that is still current while the pad is open for this.
+    function openPad(intro, onCancel, onDone) {
         show('pin');
-        PinPad.open({
-            onCancel: startSplash,
-            onDone: function (pin) {
-                request('POST', '/api/modules/unlock', { pin: pin }, function (err, res) {
-                    if (screen !== 'pin') return;
-                    if (err) return PinPad.error(err.message);
-                    modPin = pin;
-                    if (lastState) lastState.moduleSettings = res.modules;
-                    showModules();
+        $('pinIntro').textContent = T(intro);
+        PinPad.open({ onCancel: onCancel, onDone: onDone });
+        return ++padToken;
+    }
+
+    // For the first PIN and for another one; to get here the old one was entered.
+    function choosePin(row) {
+        function back() { showModules('', row); }
+        openPad('pinNew', back, function (first) {
+            var token = openPad('pinRepeat', back, function (second) {
+                if (second !== first) {
+                    choosePin(row);
+                    return PinPad.error(T('pinMismatch'));
+                }
+                request('POST', '/api/modules/pin', { pin: modPin, newPin: first }, function (err, res) {
+                    if (!err) {
+                        modPin = first;
+                        if (lastState) lastState.moduleSettings = res.modules;
+                    }
+                    var refused = !!(err && res && res.code === 'pin');
+                    if (screen !== 'pin' || token !== padToken) return answeredLate(err ? err.message : T('pinSaved'), refused);
+                    if (!err) return showModules(esc(T('pinSaved')), row);
+                    if (refused) return pinRefused();
+                    PinPad.error(err.message);
                 });
-            }
+            });
         });
+    }
+
+    function askPin() {
+        openPad('pinIntro', startSplash, function (pin) {
+            request('POST', '/api/modules/unlock', { pin: pin }, function (err, res) {
+                if (screen !== 'pin') return;
+                if (err) return PinPad.error(err.message);
+                modPin = pin;
+                if (lastState) lastState.moduleSettings = res.modules;
+                showModules();
+            });
+        });
+    }
+
+    // The outcome of a change, after the person left the screen they made it on.
+    // They are not pulled back to it, but what they look at now must not lie:
+    // the start screen and any other modules list show the outcome.
+    function answeredLate(text, pinWasRefused) {
+        if (pinWasRefused) forgetPin();
+        if (screen === 'splash') $('splashScript').textContent = splashLabel();
+        else if (screen === 'settings' && listRedraw) {
+            if (pinWasRefused) openModules();
+            else listRedraw(esc(text));
+        }
     }
 
     // POSTs a module change with the PIN; on success the state is updated and
@@ -330,18 +370,7 @@
         request('POST', path, body, function (err, res) {
             if (!err && lastState) lastState.moduleSettings = res.modules;
             var needsPin = !!(err && res && res.code === 'pin');
-            // Answered after the person left the list they chose in. They are
-            // not pulled back to it, but what they look at now must not lie:
-            // the start screen and any other modules list show the outcome.
-            if (token !== listToken) {
-                if (needsPin) forgetPin();
-                if (screen === 'splash') $('splashScript').textContent = splashLabel();
-                else if (screen === 'settings' && listRedraw) {
-                    if (needsPin) openModules();
-                    else listRedraw(esc(err ? err.message : T('saved')));
-                }
-                return;
-            }
+            if (token !== listToken) return answeredLate(err ? err.message : T('saved'), needsPin);
             if (err) {
                 if (needsPin) return pinRefused();
                 return renderSettings(esc(err.message));
@@ -380,6 +409,8 @@
         }
         for (var i = 0; i < m.custom.length; i++) items.push(customRow(m.custom[i], BUILT_IN.length + i));
         if (m.custom.length < m.max) items.push({ label: T('addModule'), tag: m.custom.length + '/' + m.max, run: openAdd });
+        var pinRow = items.length;
+        items.push({ label: T('pinHeading'), tag: m.locked ? T('pinChange') : T('pinNone'), run: function () { choosePin(pinRow); } });
         if (focus !== undefined) settingsFocus = focus;
         setList(T('modulesHeading'), T('modulesIntro'), items, note || '', startSplash, function (n) { showModules(n, settingsFocus); });
     }

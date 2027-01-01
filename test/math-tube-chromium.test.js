@@ -111,6 +111,10 @@ test('Math Tube: trying answers during "Not quite!" does nothing; a reload bring
     await page.until(MODE + ' === "ok" && ' + math('title') + ' === null && !' + PAUSED);
 });
 
+const TITLES = '[' + screenTime('title') + ', ' + math('title') + ']';
+const rowsOf = (root) => '[].map.call(document.querySelectorAll("#ytmod-' + root + ' .ytmod-st-item"), function (e) { return [].map.call(e.children, function (c) { return c.textContent; }).filter(Boolean).join(": "); })';
+const NEW_PIN = [9, 8, 7, 6].map(KEY.d);
+
 test('Math Tube: holding OK is one press, also on a TV that does not say so; the next wait is longer', { skip }, async (t) => {
     const run = await runWith(t, '', { html: WATCH_PAGE, modules: { 'math-tube': mathState({}, { due: true }) }, clock: { scale: 1, base: noon() } });
     if (!run) return;
@@ -140,26 +144,67 @@ test('Math Tube: a question taken away in the settings starts the video when the
     await page.until('!' + PAUSED + ' && ' + math('title') + ' === null');
 });
 
-test('Math Tube alone: YELLOW sets it up, with its own PIN', { skip }, async (t) => {
+test('Math Tube alone: YELLOW lists it and the parent PIN; without one, choosing it starts with that', { skip }, async (t) => {
     const run = await runWith(t, '', { html: WATCH_PAGE, modules: { 'math-tube': null }, clock: { scale: 1, base: noon() } });
     if (!run) return;
     const page = await openPage(t, run.port);
     await page.until(MODE + ' === "off"');
-    await page.key(KEY.YELLOW, ...PIN, ...PIN);
+    await page.key(KEY.YELLOW);
+    assert.deepStrictEqual(await page.evaluate(rowsOf('mathtube')), ['Math Tube: parent PIN', 'Parent PIN: not set']);
+    await page.key(KEY.ENTER, ...PIN, ...PIN);
     assert.strictEqual(await page.evaluate(math('title')), 'Math Tube settings');
-    assert.strictEqual(await page.evaluate(FOCUS), 'A question after every');
     assert.match(await page.evaluate(math('sub')), /^No questions are asked · v\d/);
     await page.key(KEY.ENTER);
     assert.match(await page.evaluate(math('sub')), /^Next question in 5 min/);
-    await page.key(KEY.DOWN, KEY.RIGHT, KEY.DOWN);
-    assert.strictEqual(await page.evaluate(FOCUS), 'Change PIN');
+    await page.key(KEY.DOWN, KEY.RIGHT);
+    assert.deepStrictEqual(await page.evaluate(rowsOf('mathtube')), ['A question after every: 5 min', 'Difficulty: 3 · + − up to 100'], 'no PIN in here');
     await page.key(KEY.ESC);
     assert.strictEqual(await page.evaluate(math('title')), null);
     const saved = JSON.parse(await page.evaluate('localStorage.getItem("ytmod.mathtube.v1")'));
     assert.deepStrictEqual(saved.config, { every: 5, level: 3 });
 });
 
-test('with Screen Time: YELLOW lists both settings, and one PIN opens either', { skip }, async (t) => {
+test('Math Tube alone: a PIN changed elsewhere since counts, and wrong tries count together with the launcher\'s', { skip }, async (t) => {
+    const run = await runWith(t, '', {
+        html: WATCH_PAGE, clock: { scale: 1, base: noon() }, syncMs: 600000,
+        modules: { 'math-tube': mathState({}, { pinAt: 1000 }) },
+        prepare: ({ parentPin }) => {
+            assert.strictEqual(parentPin.set('9876'), true);
+            assert.strictEqual(parentPin.verify('1234').status, 403);
+        }
+    });
+    if (!run) return;
+    const page = await openPage(t, run.port);
+    await page.until(MODE + ' === "ok"');
+    await page.key(KEY.YELLOW, KEY.ENTER, ...PIN);
+    assert.strictEqual(await page.evaluate(math('message')), 'Wrong PIN · 3 tries left');
+    // At once, not with the next regular fetch: YouTube may be left right now.
+    const end = Date.now() + 2000;
+    while (Date.now() < end && run.parentPin.record().pinFails !== 2) await new Promise((r) => setTimeout(r, 20));
+    assert.strictEqual(run.parentPin.record().pinFails, 2, 'the launcher knows already');
+    await page.key(...NEW_PIN);
+    assert.strictEqual(await page.evaluate(math('title')), 'Math Tube settings');
+});
+
+test('Math Tube alone: the PIN and the wrong tries in YouTube\'s storage are enough, should the service have lost them', { skip }, async (t) => {
+    const run = await runWith(t, '', { html: WATCH_PAGE, modules: { 'math-tube': null }, clock: { scale: 1, base: noon() }, syncMs: 600000 });
+    if (!run) return;
+    const page = await openPage(t, run.port);
+    await page.until(MODE + ' === "off"');
+    await page.key(KEY.YELLOW, KEY.ENTER, ...PIN, ...PIN, KEY.ESC, KEY.YELLOW, KEY.ENTER, ...Array(4).fill(KEY.d(0)), ...Array(4).fill(KEY.d(0)));
+    assert.strictEqual(await page.evaluate(math('message')), 'Wrong PIN · 3 tries left');
+    const end = Date.now() + 2000;
+    while (Date.now() < end && run.parentPin.record().pinFails !== 2) await new Promise((r) => setTimeout(r, 20));
+    assert.strictEqual(run.modStates['math-tube'].save('{}'), true);
+    assert.strictEqual(run.parentPin.has(), false);
+
+    await page.evaluate('location.reload(); 0');
+    await page.until('window.pageKeys && window.pageKeys.length === 0 && ' + MODE + ' === "ok" && ' + math('title') + ' === null');
+    await page.key(KEY.YELLOW, KEY.ENTER, ...Array(4).fill(KEY.d(0)));
+    assert.strictEqual(await page.evaluate(math('message')), 'Wrong PIN · 2 tries left');
+});
+
+test('with Screen Time: YELLOW lists both settings and the PIN, and the one PIN opens either', { skip }, async (t) => {
     // Screen Time is set up, Math Tube never was.
     const run = await runWith(t, '', {
         html: WATCH_PAGE, clock: { scale: 1, base: noon() },
@@ -167,34 +212,57 @@ test('with Screen Time: YELLOW lists both settings, and one PIN opens either', {
     });
     if (!run) return;
     const page = await openPage(t, run.port);
-    await page.until(MODE + ' === "off"');
+    await page.until(MODE + ' === "ok"');
+    assert.strictEqual(await page.evaluate('window.__ytmodMathTube.view().dueInSec'), null, 'there is a PIN, but it asks nothing yet');
     await page.key(KEY.YELLOW);
-    const rows = '[].map.call(document.querySelectorAll("#ytmod-screentime .ytmod-st-item span:first-child"), function (e) { return e.textContent; })';
-    assert.deepStrictEqual(await page.evaluate(rows), ['Screen Time', 'Math Tube']);
+    assert.deepStrictEqual(await page.evaluate(rowsOf('screentime')), ['Screen Time: parent PIN', 'Math Tube: parent PIN', 'Parent PIN: change']);
     await page.key(KEY.ENTER, ...PIN);
     assert.strictEqual(await page.evaluate(screenTime('title')), 'Screen Time settings');
-    await page.key(KEY.ESC, KEY.YELLOW, KEY.ESC);
-    assert.deepStrictEqual(await page.evaluate('[' + screenTime('title') + ', ' + math('title') + ']'), [null, null], 'BACK closes the list');
-    await page.key(KEY.YELLOW, KEY.DOWN, KEY.ENTER);
-    assert.deepStrictEqual(await page.evaluate('[' + screenTime('title') + ', ' + math('title') + ']'), [null, 'Parent PIN']);
-    await page.key(...PIN);
-    assert.deepStrictEqual(await page.evaluate('[' + screenTime('title') + ', ' + math('title') + ']'), [null, 'Math Tube settings']);
-    assert.ok(!(await page.evaluate(math('overlay'))).includes('Change PIN'), 'changed in Screen Time');
-    await page.key(KEY.ENTER, KEY.ESC);
-    assert.strictEqual(await page.evaluate(MODE), 'ok');
-    const pins = await page.evaluate('["ytmod.screentime.v1", "ytmod.mathtube.v1"].map(function (k) { return JSON.stringify(JSON.parse(localStorage.getItem(k)).pin); })');
-    assert.strictEqual(pins[0], pins[1]);
-});
+    assert.ok(!(await page.evaluate(screenTime('overlay'))).includes('PIN'));
+    await page.key(KEY.ESC, KEY.YELLOW, KEY.DOWN, KEY.ENTER, KEY.ESC);
+    assert.deepStrictEqual(await page.evaluate(TITLES), ['Settings', null], 'BACK on the pad: the list again');
+    await page.key(KEY.ESC);
+    assert.deepStrictEqual(await page.evaluate(TITLES), [null, null], 'BACK closes the list');
+    await page.key(KEY.YELLOW, KEY.DOWN, KEY.ENTER, ...PIN);
+    assert.deepStrictEqual(await page.evaluate(TITLES), [null, 'Math Tube settings']);
 
-test('with Screen Time: when only Math Tube has a PIN, Screen Time asks for that one', { skip }, async (t) => {
-    const run = await runWith(t, '', { html: WATCH_PAGE, modules: { screentime: null, 'math-tube': mathState() }, clock: { scale: 1, base: noon() } });
-    if (!run) return;
-    const page = await openPage(t, run.port);
-    await page.until(MODE + ' === "ok"');
-    await page.key(KEY.YELLOW, KEY.ENTER);
+    // The list over settings that are open: choosing them again works as well.
+    await page.key(KEY.YELLOW, KEY.DOWN, KEY.ENTER, ...PIN);
+    assert.deepStrictEqual(await page.evaluate(TITLES), [null, 'Math Tube settings']);
+    await page.key(KEY.ENTER, KEY.ESC);
+    assert.ok(await page.evaluate('window.__ytmodMathTube.view().dueInSec > 200'));
+
+    // Another PIN, after the old one; then only that one counts, everywhere.
+    await page.key(KEY.YELLOW, KEY.DOWN, KEY.DOWN, KEY.ENTER);
     assert.strictEqual(await page.evaluate(screenTime('title')), 'Parent PIN');
     await page.key(...PIN);
+    assert.strictEqual(await page.evaluate(screenTime('title')), 'Choose a 4-digit parent PIN');
+    await page.key(...NEW_PIN, ...NEW_PIN);
+    assert.strictEqual(await page.evaluate(screenTime('title')), 'Settings', 'back on the list');
+    await page.key(KEY.UP, KEY.ENTER, ...PIN);
+    assert.strictEqual(await page.evaluate(screenTime('message')), 'Wrong PIN · 4 tries left');
+    await page.key(...NEW_PIN);
+    assert.deepStrictEqual(await page.evaluate(TITLES), [null, 'Math Tube settings']);
+    await page.until('JSON.parse(localStorage.getItem("ytmod.mathtube.v1")).pin.hash === JSON.parse(localStorage.getItem("ytmod.screentime.v1")).pin.hash');
+    assert.strictEqual(await page.evaluate(math('title')), 'Math Tube settings', 'still open');
+    assert.strictEqual(run.parentPin.verify('9876').ok, true, 'in the launcher as well');
+});
+
+test('with Screen Time: a "choose a PIN" pad left open in Math Tube does not replace the PIN chosen in the list', { skip }, async (t) => {
+    const run = await runWith(t, '', { html: WATCH_PAGE, modules: { screentime: null, 'math-tube': null }, clock: { scale: 1, base: noon() } });
+    if (!run) return;
+    const page = await openPage(t, run.port);
+    await page.until(MODE + ' === "off"');
+    // Opened from YouTube's own settings; all but the last digit of 7777, twice.
+    await page.evaluate('window.__ytmodMathTube.openSettings(); 0');
+    await page.key(...Array(7).fill(KEY.d(7)));
+    assert.strictEqual(await page.evaluate(math('title')), 'Enter the PIN again');
+    await page.key(KEY.YELLOW, KEY.ENTER, ...PIN, ...PIN);
     assert.strictEqual(await page.evaluate(screenTime('title')), 'Screen Time settings');
+    await page.key(KEY.ESC, KEY.d(7));
+    await page.until(math('title') + ' === null && ' + MODE + ' === "ok"');
+    await page.key(KEY.YELLOW, KEY.DOWN, KEY.ENTER, ...PIN);
+    assert.strictEqual(await page.evaluate(math('title')), 'Math Tube settings');
 });
 
 test('with Screen Time: a question waits for an eye break, and stays under a lock until that is lifted', { skip }, async (t) => {

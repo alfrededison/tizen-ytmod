@@ -32,12 +32,10 @@
         return list[(i + dir + list.length) % list.length];
     }
 
-    // The parent PIN another built-in module on this page has, or null. Read
-    // from where that module saves its state, so its version does not matter.
-    function pinOf(win, api, storageKey) {
-        if (!win[api]) return null;
-        try { return ST.base.pinRecord(JSON.parse(win.localStorage.getItem(storageKey)).pin); } catch (e) { return null; }
-    }
+    // Where the built-in modules save their states, and so their copies of the
+    // parent PIN. In this order: the PIN of a Screen Time too old to say when it
+    // was set is the one Math Tube got from it, or a newer one.
+    var PIN_STORES = ['ytmod.screentime.v1', 'ytmod.mathtube.v1'];
 
     // Two presses of a key with no release between them are one long press, if
     // they are no further apart than this: a remote repeats after about half a
@@ -46,9 +44,10 @@
 
     // o: { name: the module's, host: what the service left for this module,
     //      storageKey, strings, ui: see ui.create,
+    //      needsPin: whether its settings are for a parent only; without a
+    //      parent PIN the module is then off, see ready(),
     //      step(): one turn of the module's loop,
-    //      settingsScreen(): pushes the module's settings,
-    //      syncPin(): takes over the PIN of the other module, if it must }
+    //      settingsScreen(): pushes the module's settings }
     // The module's model goes in with use(), before anything else happens.
     function create(win, o) {
         var doc = win.document;
@@ -61,6 +60,10 @@
         var held = {};          // keys whose keydown we swallowed
         var downAt = {};        // when each key that is down was last reported
         var dirty = null;       // state JSON the service has not fetched yet
+        // Read before the first save, which writes it back with the module's state.
+        var pin = ST.base.readPin({}, readStored(o.storageKey) || {});
+        var pinUnsaved = false;
+        var pins = ST.base.pins(pin, function () { pinUnsaved = true; });
 
         // clockScale / clockBase exist for the tests and recordings: a session
         // of 15 minutes should not take 15 minutes to watch end.
@@ -73,21 +76,58 @@
             return ST.i18n.pickLang([host.lang, doc.documentElement && doc.documentElement.lang, win.navigator && win.navigator.language]);
         }, o.strings);
 
-        function readLocal() {
-            try { return JSON.parse(win.localStorage.getItem(o.storageKey)); } catch (e) { return null; }
+        function readStored(key) {
+            try { return JSON.parse(win.localStorage.getItem(key)); } catch (e) { return null; }
         }
 
+        // Takes over the PIN and the wrong tries of the other modules, switched
+        // off or not, and of the launcher (host.pin) where theirs are newer.
+        // Returns whether the PIN is another one now. Then everything a person
+        // opened here is closed: it was opened without that PIN, and a pad left
+        // on "choose a PIN" must not replace it.
+        function syncPin() {
+            var all = PIN_STORES.map(function (key) { return key === o.storageKey ? pin : readStored(key); });
+            var changed = pins.sync(all.concat([host.seed, host.pin]));
+            if (changed) stack = [];
+            return changed;
+        }
+
+        // Whether the module may do its work.
+        function ready() { return !o.needsPin || pins.has(); }
+
         function save() {
-            var json;
-            try { json = JSON.stringify(model.state()); } catch (e) { return; }
+            var json, k;
+            var all = {};
+            var s = model.state();
+            for (k in s) all[k] = s[k];
+            for (k in pin) all[k] = pin[k];
+            try { json = JSON.stringify(all); } catch (e) { return; }
+            pinUnsaved = false;
             dirty = json;
             try { win.localStorage.setItem(o.storageKey, json); } catch (e2) { /* storage full or blocked */ }
+        }
+
+        // Has the service fetch the state now instead of within seconds, so that
+        // leaving YouTube right after a wrong PIN does not hide it from the
+        // launcher. It listens for this line (service/lib/injector.js); taken from
+        // the console before the page can replace it.
+        var consoleDebug = win.console && win.console.debug;
+        function saveNow() {
+            save();
+            try { consoleDebug.call(win.console, 'ytmod:sync'); } catch (e) { /* fetched a little later */ }
+        }
+
+        // One turn of the module's loop.
+        function step() {
+            syncPin();
+            o.step();
+            if (pinUnsaved) save();
         }
 
         function commit() {
             save();
             acting = true;
-            try { o.step(); } finally { acting = false; }
+            try { step(); } finally { acting = false; }
         }
 
         function guarded(fn) {
@@ -150,7 +190,7 @@
             };
         }
 
-        // done(pin) returns a message to stay on the pad, or nothing once it
+        // done(value) returns a message to stay on the pad, or nothing once it
         // has moved on itself.
         function pinPad(title, done) {
             var p = { value: '', focus: 0, message: '' };
@@ -159,9 +199,9 @@
                 if (ch === '⌫') { p.value = p.value.slice(0, -1); return; }
                 p.value += ch;
                 if (p.value.length < 4) return;
-                var pin = p.value;
+                var value = p.value;
                 p.value = '';
-                var message = done(pin);
+                var message = done(value);
                 if (message) p.message = message;
             }
             p.describe = function () {
@@ -181,12 +221,13 @@
         }
 
         function askPin(then) {
-            o.syncPin();
-            push(pinPad(t('pinTitle'), function (pin) {
-                var r = model.checkPin(pin, now());
+            push(pinPad(t('pinTitle'), function (value) {
+                syncPin();
+                var r = pins.check(value, now());
+                // Saved at once: neither reloading the page nor another module's
+                // pad is a way to more tries.
+                saveNow();
                 if (!r.ok) {
-                    // Saved at once: reloading the page is not a way to more tries.
-                    save();
                     return r.lockedSec ? t('pinLocked', { n: r.lockedSec }) : t('pinWrong', { n: r.triesLeft });
                 }
                 pop();
@@ -198,44 +239,63 @@
             push(pinPad(t('pinNew'), function (first) {
                 pop();
                 push(pinPad(t('pinRepeat'), function (second) {
+                    if (syncPin()) return;
                     pop();
                     if (second !== first) {
                         choosePin(then);
                         top().message = t('pinMismatch');
                         return;
                     }
-                    model.setPin(first, now());
+                    pins.set(first, now());
                     commit();
+                    saveNow();
                     ui.toast(t('pinSaved'));
                     then();
                 }));
             }));
         }
 
+        // then() once a parent has entered the PIN, or chosen it when there is none.
+        function unlock(then) {
+            syncPin();
+            if (pins.has()) askPin(then); else choosePin(then);
+        }
+
         function openSettings() {
             if (stack.length) return;
-            o.syncPin();
-            if (model.hasPin()) askPin(o.settingsScreen); else choosePin(o.settingsScreen);
+            if (o.needsPin) unlock(o.settingsScreen); else o.settingsScreen();
         }
 
         // The modules on this page that have settings, in the order they were
-        // injected: [{ name, open() }]. Shared by all of them.
+        // injected: [{ name, needsPin, open() }]. Shared by all of them. open()
+        // shows the settings at once: the list has asked for the PIN.
         var withSettings = win.__ytmodSettings = win.__ytmodSettings || [];
 
-        // The YELLOW button: a list of the modules to set up, or straight to the
-        // settings when there is only one. The module injected first gets the key,
-        // so the list is its own. While its limit has the screen it takes every
-        // key, and another module's settings could be seen but not used.
+        function changePin() {
+            unlock(function () { choosePin(function () { }); });
+        }
+
+        // The YELLOW button: a list of the modules to set up, and the parent PIN.
+        // The module injected first gets the key, so the list is its own. While its
+        // limit has the screen it takes every key, and another module's settings
+        // could be seen but not used: then it opens its own.
         function openFromButton() {
             if (stack.length) return;
-            if (base || withSettings.length < 2) return openSettings();
+            if (base) return openSettings();
             push(menu({
                 title: function () { return t('settingsOf'); },
                 back: pop,
                 items: function () {
-                    return withSettings.map(function (m) {
-                        return { label: m.name, value: t('parentPin'), run: function () { pop(); m.open(); } };
+                    var rows = withSettings.map(function (m) {
+                        function open() { stack = []; m.open(); }
+                        return { label: m.name, value: m.needsPin ? t('parentPin') : '', run: function () { if (m.needsPin) unlock(open); else open(); } };
                     });
+                    rows.push({
+                        label: t('pinTitle'),
+                        value: t(pins.has() ? 'changePin' : 'pinNone'),
+                        run: pins.has() ? changePin : function () { choosePin(function () { }); }
+                    });
+                    return rows;
                 }
             }));
         }
@@ -288,14 +348,24 @@
         // listeners (the built-in modules are injected first), so nothing sees
         // a key we take.
         function listen() {
-            withSettings.push({ name: o.name, open: openNow });
+            withSettings.push({ name: o.name, needsPin: !!o.needsPin, open: openUnlocked });
             win.addEventListener('keydown', onKey, true);
             win.addEventListener('keyup', onKey, true);
             win.addEventListener('keypress', onKey, true);
         }
 
-        // Opened from outside our own key handling, so drawn at once.
-        var openNow = guarded(function () { openSettings(); refresh(); });
+        // Opened from outside our own key handling, so drawn at once, in place
+        // of what was open here: the list can be another module's, over our screens.
+        function fromOutside(open) {
+            return guarded(function () {
+                stack = [];
+                open();
+                refresh();
+            });
+        }
+        var openNow = fromOutside(openSettings);
+        // The PIN may have been chosen in the list a moment ago.
+        var openUnlocked = fromOutside(function () { syncPin(); o.settingsScreen(); });
 
         // The entry in YouTube's own settings page; labels() -> { title, summary }.
         function settingsEntry(id, labels) {
@@ -317,10 +387,11 @@
             now: now,
             scale: scale,
             realStart: realStart,
-            readLocal: readLocal,
+            readLocal: function () { return readStored(o.storageKey); },
             use: function (m) { model = m; },
             save: save,
             commit: commit,
+            step: guarded(step),
             isActing: function () { return acting; },
             guarded: guarded,
             push: push,
@@ -335,7 +406,7 @@
             menu: menu,
             option: option,
             askPin: askPin,
-            choosePin: choosePin,
+            ready: ready,
             openSettings: openSettings,
             openNow: openNow,
             listen: listen,
@@ -345,5 +416,5 @@
         };
     }
 
-    ST.shell = { create: create, pinOf: pinOf, minutesUp: minutesUp, clock: clock, countdown: countdown };
+    ST.shell = { create: create, minutesUp: minutesUp, clock: clock, countdown: countdown };
 })(typeof __ST !== 'undefined' ? __ST : module.exports);

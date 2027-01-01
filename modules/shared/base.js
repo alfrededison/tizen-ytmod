@@ -1,5 +1,6 @@
 /* What the rules of every built-in module share: reading back a saved state,
- * and the parent PIN. No DOM; plain ES5, like the cores that use it.
+ * and the parent PIN. No DOM; plain ES5, like the cores that use it. The YT Mod
+ * service uses it as well (service/lib/modstate.js), for the PIN in the launcher.
  */
 (function (ST) {
     'use strict';
@@ -58,9 +59,8 @@
         return hex;
     }
 
-    // PIN hash, scheme 1. The YT Mod service checks the same hash (with Node's
-    // crypto) before it lets the launcher turn a module off, so this must not
-    // change without a new scheme number.
+    // PIN hash, scheme 1. PINs are saved this way on TVs, so this must not change
+    // without a new scheme number.
     function hashPin(pin, salt) {
         var h = sha256(salt + ':' + pin);
         for (var i = 0; i < PIN_ROUNDS; i++) h = sha256(h + salt);
@@ -93,7 +93,22 @@
 
     // ---- the parent PIN -----------------------------------------------------------
 
-    // A PIN as it is saved, { scheme: 1, salt, hash }, or null if it is not one.
+    // YT Mod has one parent PIN, set in the launcher or in the list behind the
+    // YELLOW button. The rules of the modules know nothing of it; shell.js keeps a
+    // copy with each module's saved state, with the count of wrong tries:
+    //
+    //   pin             { scheme: 1, salt, hash } or null
+    //   pinAt           when it was set; 0 when unknown (Screen Time up to 0.3.1)
+    //   pinFails        wrong tries in a row
+    //   pinLockedUntil  no tries before this
+    //   pinTriedAt      when the two above last changed
+    //
+    // That way every version of a module and of the app finds it where it looks.
+    // The copies are brought together by latestPin(): the PIN set last is right,
+    // and so are the tries counted last. So switching a module off and on again
+    // brings no old PIN back, and a second module gives no second set of tries.
+
+    // A PIN as it is saved, or null if it is not one.
     function pinRecord(p) {
         if (!p || p.scheme !== 1 || !/^[0-9a-f]{8,64}$/.test(p.salt) || !/^[0-9a-f]{64}$/.test(p.hash)) return null;
         return { scheme: 1, salt: p.salt, hash: p.hash };
@@ -102,50 +117,85 @@
     // The PIN part of a saved state `x`, checked, into the state `s`.
     function readPin(s, x) {
         s.pin = pinRecord(x.pin);
+        s.pinAt = s.pin ? num(x.pinAt) : 0;
         s.pinFails = Math.min(PIN_TRIES, Math.floor(num(x.pinFails)));
         s.pinLockedUntil = num(x.pinLockedUntil);
+        s.pinTriedAt = num(x.pinTriedAt);
+        return s;
     }
 
-    // The PIN kept in the state `s` (pin, pinFails, pinLockedUntil); touch(now)
-    // is called whenever it changed.
+    // states: saved states, any of them may be missing. The latest PIN and the
+    // latest count of tries among them; of equally old ones, the first.
+    function latestPin(states) {
+        var out = readPin({}, {});
+        var tried = false;
+        for (var i = 0; i < states.length; i++) {
+            if (!states[i] || typeof states[i] !== 'object') continue;
+            var x = readPin({}, states[i]);
+            if (x.pin && (!out.pin || x.pinAt > out.pinAt)) {
+                out.pin = x.pin;
+                out.pinAt = x.pinAt;
+            }
+            if (!tried || x.pinTriedAt > out.pinTriedAt) {
+                tried = true;
+                out.pinFails = x.pinFails;
+                out.pinLockedUntil = x.pinLockedUntil;
+                out.pinTriedAt = x.pinTriedAt;
+            }
+        }
+        return out;
+    }
+
+    function pinText(s) {
+        return JSON.stringify([s.pin && s.pin.salt, s.pin && s.pin.hash, s.pinAt, s.pinFails, s.pinLockedUntil, s.pinTriedAt]);
+    }
+
+    // The PIN kept in `s`; touch() is called whenever anything about it changed.
     function pins(s, touch) {
+        // Always later than what it replaces, also after the clock was set back.
+        function counted(fails, lockedUntil, now) {
+            s.pinFails = fails;
+            s.pinLockedUntil = lockedUntil;
+            s.pinTriedAt = Math.max(now, s.pinTriedAt + 1);
+            touch();
+        }
+
         function set(pin, now, salt) {
             salt = salt || randomSalt();
             s.pin = { scheme: 1, salt: salt, hash: hashPin(String(pin), salt) };
-            s.pinFails = 0;
-            s.pinLockedUntil = 0;
-            touch(now);
+            s.pinAt = Math.max(now, s.pinAt + 1);
+            counted(0, 0, now);
         }
 
-        // Takes over another module's PIN, so that a parent has only one. The
-        // count of wrong tries stays: it is about who sits there.
-        function adopt(record, now) {
-            var r = pinRecord(record);
-            if (!r || (s.pin && s.pin.salt === r.salt && s.pin.hash === r.hash)) return;
-            s.pin = r;
-            touch(now);
+        // states: as in latestPin(), with our own among them. Returns whether
+        // it is another PIN now.
+        function sync(states) {
+            var latest = latestPin(states);
+            if (pinText(latest) === pinText(s)) return false;
+            var before = s.pin && s.pin.hash;
+            readPin(s, latest);
+            touch();
+            return (s.pin && s.pin.hash) !== before;
         }
 
         // { ok: true } | { ok: false, triesLeft } | { ok: false, lockedSec }
         function check(pin, now) {
             // Never longer than one lock period, whatever the clock did meanwhile.
-            if (s.pinLockedUntil > now + PIN_LOCK_MS) { s.pinLockedUntil = now + PIN_LOCK_MS; touch(now); }
+            if (s.pinLockedUntil > now + PIN_LOCK_MS) counted(s.pinFails, now + PIN_LOCK_MS, now);
             if (now < s.pinLockedUntil) return { ok: false, lockedSec: Math.ceil((s.pinLockedUntil - now) / 1000) };
             if (s.pin && hashPin(String(pin), s.pin.salt) === s.pin.hash) {
-                if (s.pinFails || s.pinLockedUntil) { s.pinFails = 0; s.pinLockedUntil = 0; touch(now); }
+                if (s.pinFails || s.pinLockedUntil) counted(0, 0, now);
                 return { ok: true };
             }
-            s.pinFails++;
-            touch(now);
-            if (s.pinFails >= PIN_TRIES) {
-                s.pinFails = 0;
-                s.pinLockedUntil = now + PIN_LOCK_MS;
+            if (s.pinFails + 1 >= PIN_TRIES) {
+                counted(0, now + PIN_LOCK_MS, now);
                 return { ok: false, lockedSec: PIN_LOCK_MS / 1000 };
             }
+            counted(s.pinFails + 1, 0, now);
             return { ok: false, triesLeft: PIN_TRIES - s.pinFails };
         }
 
-        return { set: set, adopt: adopt, check: check, has: function () { return !!s.pin; } };
+        return { set: set, sync: sync, check: check, has: function () { return !!s.pin; } };
     }
 
     ST.base = {
@@ -154,8 +204,8 @@
         oneOf: oneOf,
         num: num,
         newer: newer,
-        pinRecord: pinRecord,
         readPin: readPin,
+        latestPin: latestPin,
         pins: pins
     };
 })(typeof __ST !== 'undefined' ? __ST : module.exports);

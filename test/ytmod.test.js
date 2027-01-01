@@ -18,8 +18,8 @@ const cdp = require('../service/lib/cdp');
 const scripts = require('../service/lib/scripts');
 const storeLib = require('../service/lib/store');
 const modulesLib = require('../service/lib/modules');
-const { createModState, createModStates } = require('../service/lib/modstate');
-const { core: screenTimeCore } = require('../modules/screentime/src/core.js');
+const { createModState, createModStates, createParentPin } = require('../service/lib/modstate');
+const { base: sharedBase } = require('../modules/shared/base.js');
 const { createInjector } = require('../service/lib/injector');
 const { createServer } = require('../service/lib/server');
 
@@ -246,7 +246,7 @@ const addScreenTime = (bundledDir, version, code) => addModule(bundledDir, 'scre
 // A Screen Time state with the parent PIN set.
 function stateWithPin(pin, extra = {}) {
     const salt = 'abcdef0123456789';
-    return Object.assign({ v: 1, savedAt: 1000, pin: { scheme: 1, salt, hash: screenTimeCore.hashPin(pin, salt) } }, extra);
+    return Object.assign({ v: 1, savedAt: 1000, pin: { scheme: 1, salt, hash: sharedBase.hashPin(pin, salt) } }, extra);
 }
 
 function makeBundledDir(version = '9.9.9', code = 'window.__tt = "bundled"; /* ' + 'x'.repeat(2000) + ' */') {
@@ -524,60 +524,79 @@ test('one module that cannot even be read from disk does not take the others, or
     assert.strictEqual(latest.code, 'bundled()', 'the newest cached version being unreadable ends at the bundled copy too');
 });
 
-test('module state: stored as the page gave it, garbage refused, PIN checked with a lockout', () => {
+test('module state: stored as the page gave it, garbage refused', () => {
     const dir = tmpDir();
-    let now = 1000;
-    const ms = createModState(dir, { now: () => now });
+    const ms = createModState(dir, 'screentime');
     assert.strictEqual(ms.get(), null);
-    assert.strictEqual(ms.hasPin(), false);
-    assert.deepStrictEqual(ms.verifyPin('0000'), { ok: true }, 'no PIN, nothing to check');
 
     const state = stateWithPin('4321', { usedSec: 99 });
     assert.strictEqual(ms.save(JSON.stringify(state)), true);
     for (const bad of ['{nope', '[1]', 'null', '"text"', 5, undefined, JSON.stringify({ x: 'y'.repeat(70000) })]) {
         assert.strictEqual(ms.save(bad), false, String(bad).slice(0, 20));
     }
-    assert.deepStrictEqual(createModState(dir).get(), state, 'a refused save leaves the stored state alone');
-    assert.strictEqual(ms.hasPin(), true);
-
-    assert.deepStrictEqual(ms.verifyPin('4321'), { ok: true });
-    for (const wrong of ['0000', undefined, '43210', 'abcd']) assert.strictEqual(ms.verifyPin(wrong).status, 403, String(wrong));
-    assert.strictEqual(ms.verifyPin('0000').status, 429, 'the fifth wrong PIN locks');
-    assert.strictEqual(ms.verifyPin('4321').status, 429, 'the right one waits too');
-    now += 60000;
-    assert.deepStrictEqual(ms.verifyPin('4321'), { ok: true });
-    assert.strictEqual(createModState(null).save(JSON.stringify(state)), true, 'works without a data folder');
+    assert.deepStrictEqual(createModState(dir, 'screentime').get(), state, 'a refused save leaves the stored state alone');
+    assert.strictEqual(createModState(null, 'screentime').save(JSON.stringify(state)), true, 'works without a data folder');
 });
 
-test('module state: wrong PINs and the lockout are remembered across a service restart', () => {
+test('parent PIN: the one set last in any module counts, five wrong ones lock', () => {
+    let now = 1000;
+    const states = createModStates(null);
+    const pin = createParentPin(states, null, () => now);
+    assert.strictEqual(pin.has(), false);
+    assert.deepStrictEqual(pin.verify('0000'), { ok: true }, 'no PIN, nothing to check');
+    states['math-tube'].save(JSON.stringify(stateWithPin('1111', { pinAt: 500 })));
+    assert.strictEqual(pin.has(), true);
+    assert.deepStrictEqual(pin.verify('1111'), { ok: true });
+    states.screentime.save(JSON.stringify(stateWithPin('2222')));
+    assert.deepStrictEqual(pin.verify('1111'), { ok: true }, 'one without a date is older');
+    states.screentime.save(JSON.stringify(stateWithPin('4321', { pinAt: 600 })));
+
+    assert.deepStrictEqual(pin.verify('4321'), { ok: true });
+    for (const wrong of ['1111', undefined, '43210', 'abcd']) assert.strictEqual(pin.verify(wrong).status, 403, String(wrong));
+    assert.strictEqual(pin.verify('0000').status, 429, 'the fifth wrong PIN locks');
+    assert.strictEqual(pin.verify('4321').status, 429, 'the right one waits too');
+    now += 60000;
+    assert.deepStrictEqual(pin.verify('4321'), { ok: true });
+    // Set in the launcher, it is the one the modules get.
+    for (const bad of [undefined, 1234, '123', '12345', 'abcd']) assert.strictEqual(pin.set(bad), false, String(bad));
+    assert.strictEqual(pin.set('5555'), true);
+    assert.deepStrictEqual([pin.verify('5555').ok, pin.verify('4321').ok], [true, false]);
+    assert.ok(pin.record().pinAt > 600);
+    // Three wrong ones in YouTube after that leave two here.
+    states.screentime.save(JSON.stringify(stateWithPin('4321', { pinAt: 600, pinFails: 3, pinTriedAt: now + 1000 })));
+    assert.match(pin.verify('0000').error, /1 tries left/);
+});
+
+test('parent PIN: wrong ones and the lockout are remembered across a service restart', () => {
     const dir = tmpDir();
     let now = Date.UTC(2026, 11, 15, 10);
-    const start = () => createModState(dir, { now: () => now });
+    const start = () => createParentPin(createModStates(dir), dir, () => now);
+    createModStates(dir).screentime.save(JSON.stringify(stateWithPin('4321')));
     let ms = start();
-    ms.save(JSON.stringify(stateWithPin('4321')));
-    for (let i = 0; i < 3; i++) assert.strictEqual(ms.verifyPin('0000').status, 403);
+    for (let i = 0; i < 3; i++) assert.strictEqual(ms.verify('0000').status, 403);
     ms = start();
-    assert.match(ms.verifyPin('0000').error, /1 tries left/);
-    assert.strictEqual(start().verifyPin('0000').status, 429, 'the fifth wrong PIN, counted over three runs');
+    assert.match(ms.verify('0000').error, /1 tries left/);
+    assert.strictEqual(start().verify('0000').status, 429, 'the fifth wrong PIN, counted over three runs');
     now += 30000;
-    assert.match(start().verifyPin('4321').error, /Try again in 30 s/);
+    assert.match(start().verify('4321').error, /Try again in 30 s/);
     // The page saving its state does not clear our count.
-    ms = start();
-    ms.save(JSON.stringify(stateWithPin('4321', { savedAt: 2000 })));
-    assert.strictEqual(start().verifyPin('4321').status, 429);
+    createModStates(dir).screentime.save(JSON.stringify(stateWithPin('4321', { savedAt: 2000 })));
+    assert.strictEqual(start().verify('4321').status, 429);
     // A clock set back does not make the wait longer than a minute.
     now -= 86400000;
-    assert.match(start().verifyPin('4321').error, /Try again in 60 s/);
+    assert.match(start().verify('4321').error, /Try again in 60 s/);
     now += 60000;
-    assert.deepStrictEqual(start().verifyPin('4321'), { ok: true });
-    assert.strictEqual(start().verifyPin('0000').error, 'Wrong PIN. 4 tries left.', 'the right PIN cleared the count');
-    fs.writeFileSync(path.join(dir, 'screentime-pinlock.json'), '{broken');
-    assert.deepStrictEqual(start().verifyPin('4321'), { ok: true }, 'an unreadable count starts again');
+    assert.deepStrictEqual(start().verify('4321'), { ok: true });
+    assert.strictEqual(start().verify('0000').error, 'Wrong PIN. 4 tries left.', 'the right PIN cleared the count');
+    start().set('8765');
+    assert.deepStrictEqual(start().verify('8765'), { ok: true }, 'a PIN set here is kept');
+    fs.writeFileSync(path.join(dir, 'pin.json'), '{broken');
+    assert.deepStrictEqual(start().verify('4321'), { ok: true }, 'an unreadable count starts again');
 });
 
 // ---- injector ------------------------------------------------------------------
 
-async function setupFlow(t, { device, devtools, store, modStates, bundledDir, syncMs } = {}) {
+async function setupFlow(t, { device, devtools, store, modStates, parentPin, bundledDir, syncMs } = {}) {
     const dt = await startFakeDevtools(devtools || {});
     const sdbd = await startFakeSdbd([[/^0 debug TboxYtMod1\.YouTube$/, `... successfully launched pid = 4242 with debug 1 port: ${dt.port}\n`]], { keepOpen: true });
     const devApi = await startFakeDevApi(device || { developerMode: '1', developerIP: '127.0.0.1', ip: '127.0.0.1' });
@@ -586,6 +605,7 @@ async function setupFlow(t, { device, devtools, store, modStates, bundledDir, sy
         tv: fakeTv(launched),
         store: store || storeLib.createStore(tmpDir()),
         modStates,
+        parentPin,
         bundledDir: bundledDir || makeBundledDir('1.15.2'),
         sdb: { port: sdbd.port },
         devInfo: { url: devApi.url },
@@ -676,7 +696,7 @@ test('modules are injected before TizenTube: the built-in ones with their saved 
     modStates['math-tube'].save(JSON.stringify({ v: 1, due: true }));
     const newer = JSON.stringify(stateWithPin('1234', { usedSec: 720, savedAt: 2000 }));
     const { dt, inj } = await setupFlow(t, {
-        store, modStates, syncMs: 20,
+        store, modStates, parentPin: createParentPin(modStates, dataDir), syncMs: 20,
         bundledDir: addModule(addScreenTime(makeBundledDir('1.15.2'), '0.1.0', 'window.__st = "screen time";'), 'math-tube', '0.3.0', 'window.__mt = "math tube";'),
         devtools: { dirty: [newer], mathDirty: ['{"v":1,"due":false}'] }
     });
@@ -691,11 +711,11 @@ test('modules are injected before TizenTube: the built-in ones with their saved 
     const sent = injections(dt);
     assert.deepStrictEqual(sent.map((c) => c.params.contextId), [9, 9, 9, 9, 9], 'all in the YouTube main-frame context');
     const [st, mt, one, two, tt] = sent.map((c) => c.params.expression);
-    assert.match(st, /^window\.__ytmodHost=\{"api":1,"seed":\{.*"usedSec":600.*\},"launchId":"\d+"\};\(function\(\)\{if\(window\.__ytmodState_screentime\)/);
+    assert.match(st, /^window\.__ytmodHost=\{"api":1,"seed":\{.*"usedSec":600.*\},"launchId":"\d+","pin":\{"pin":\{"scheme":1.*"pinFails":0.*?\}\};\(function\(\)\{if\(window\.__ytmodState_screentime\)/);
     assert.ok(st.includes('line\\u2028separator') && !st.includes('\u2028'), 'line separators in the seed are escaped for old engines');
     assert.match(st, /window\.__st = "screen time";/);
     assert.ok(!/if\(document\.body\)run\(\)/.test(st), 'Screen Time does not wait for <body>: it must see keys first');
-    assert.match(mt, /^window\.__ytmodMathHost=\{"api":1,"seed":\{"v":1,"due":true\},"launchId":"\d+"\};\(function\(\)\{if\(window\.__ytmodState_math_tube\)/);
+    assert.match(mt, /^window\.__ytmodMathHost=\{"api":1,"seed":\{"v":1,"due":true\},"launchId":"\d+","pin":\{"pin":\{"scheme":1.*"pinFails":0.*?\}\};\(function\(\)\{if\(window\.__ytmodState_math_tube\)/);
     assert.ok(!/if\(document\.body\)run\(\)/.test(mt), 'and neither does Math Tube');
     assert.match(one, /window\.__one = 1;[\s\S]*if\(document\.body\)run\(\)/);
     assert.match(two, /window\.__two = 2;/);
@@ -780,7 +800,7 @@ test('local API: web pages are refused; launch answers before the debug relaunch
     assert.ok(dt.calls.some((c) => c.method === 'Page.navigate'));
 });
 
-test('local API: modules can be changed freely until Screen Time has a PIN, then only with it', async (t) => {
+test('local API: modules can be changed freely until there is a PIN, then only with it', async (t) => {
     withEnv(t, { TBOX_ALLOW_HTTP_MODULES: '1', TBOX_GITHUB_API: 'http://127.0.0.1:1' });
     const site = await startFakeSite({ '/mod.js': 'window.__mod = 1;', '/page.js': '<html></html>' });
     t.after(() => site.close());
@@ -789,8 +809,9 @@ test('local API: modules can be changed freely until Screen Time has a PIN, then
     const modStates = createModStates(dataDir);
     const modState = modStates.screentime;
     const bundledDir = addScreenTime(makeBundledDir('1.15.2'), '0.1.0', 'window.__st = 1;');
-    const { inj } = await setupFlow(t, { store, modStates, bundledDir });
-    const api = createServer({ port: 0, injector: inj, store, modStates, tv: fakeTv(), bundledDir });
+    const parentPin = createParentPin(modStates, dataDir);
+    const { inj } = await setupFlow(t, { store, modStates, parentPin, bundledDir });
+    const api = createServer({ port: 0, injector: inj, store, parentPin, tv: fakeTv(), bundledDir });
     const port = await new Promise((r) => api.listen('127.0.0.1', r));
     t.after(() => api.close());
     const post = (p, json) => call(port, 'POST', p, { json });
@@ -837,40 +858,37 @@ test('local API: modules can be changed freely until Screen Time has a PIN, then
     assert.strictEqual((await post('/api/modules/unlock', { pin: '2580' })).status, 200);
     assert.strictEqual((await post('/api/modules', { pin: '2580', custom: { id: mod.id, remove: true } })).body.modules.custom.length, 0);
     assert.ok(!fs.existsSync(path.join(store.cacheDir, 'custom-' + mod.id + '.js')), 'its saved copy is deleted');
+    await post('/api/modules', { pin: '2580', 'math-tube': { source: 'off' } });
     const off = await post('/api/modules', { pin: '2580', screentime: { source: 'off' } });
-    assert.deepStrictEqual([off.body.modules.screentime.source, off.body.modules.locked], ['off', false]);
-    // Off: the launcher is open again, so a parent who forgot nothing can switch it back on.
-    assert.strictEqual((await post('/api/modules', { screentime: { source: 'bundled' } })).status, 200);
+    assert.deepStrictEqual([off.body.modules.screentime.source, off.body.modules.locked], ['off', true], 'the PIN stays, whatever is on');
+
+    // Changed here, with the old one only.
+    assert.strictEqual((await post('/api/modules/pin', { newPin: '1111' })).status, 403);
+    assert.strictEqual((await post('/api/modules/pin', { pin: '2580', newPin: '11' })).status, 400);
+    assert.strictEqual((await post('/api/modules/pin', { pin: '2580', newPin: '1470' })).body.modules.locked, true);
+    assert.strictEqual((await post('/api/modules/unlock', { pin: '1470' })).status, 200);
 
     // Five wrong PINs lock the gate, also for the right one.
     for (let i = 0; i < 4; i++) assert.strictEqual((await post('/api/modules/unlock', { pin: '0000' })).status, 403);
     assert.strictEqual((await post('/api/modules/unlock', { pin: '0000' })).status, 429);
-    assert.strictEqual((await post('/api/modules/unlock', { pin: '2580' })).status, 429);
+    assert.strictEqual((await post('/api/modules/unlock', { pin: '1470' })).status, 429);
 });
 
-test('local API: Math Tube\'s PIN protects the modules too; while Screen Time is on and has one, that one counts', async (t) => {
+test('local API: the first PIN can be set in the launcher, and a module that brings a later one from YouTube changes it', async (t) => {
     const store = storeLib.createStore(tmpDir());
     const modStates = createModStates(null);
-    const { inj } = await setupFlow(t, { store, modStates });
-    const api = createServer({ port: 0, injector: inj, store, modStates, tv: fakeTv(), bundledDir: makeBundledDir() });
+    const parentPin = createParentPin(modStates, null);
+    const { inj } = await setupFlow(t, { store, modStates, parentPin });
+    const api = createServer({ port: 0, injector: inj, store, parentPin, tv: fakeTv(), bundledDir: makeBundledDir() });
     const port = await new Promise((r) => api.listen('127.0.0.1', r));
     t.after(() => api.close());
-    const post = (json) => call(port, 'POST', '/api/modules', { json });
-    const off = (id, pin) => post({ pin, [id]: { source: 'off' } });
+    const post = (p, json) => call(port, 'POST', p, { json });
 
-    modStates['math-tube'].save(JSON.stringify(stateWithPin('1111')));
-    assert.strictEqual((await call(port, 'GET', '/api/state')).body.moduleSettings.locked, true);
-    assert.strictEqual((await off('math-tube')).status, 403);
-    assert.strictEqual((await off('screentime')).status, 403);
-
-    modStates.screentime.save(JSON.stringify(stateWithPin('2222')));
-    assert.strictEqual((await off('math-tube', '1111')).status, 403);
-    assert.strictEqual((await off('screentime', '2222')).body.modules.locked, true, 'Math Tube still has one');
-    assert.strictEqual((await off('math-tube', '2222')).status, 403);
-    assert.deepStrictEqual((await off('math-tube', '1111')).body.modules, {
-        screentime: { source: 'off', version: 'latest', bundled: null }, 'math-tube': { source: 'off', version: 'latest', bundled: null },
-        custom: [], max: 10, locked: false
-    });
+    assert.strictEqual((await post('/api/modules/pin', { newPin: '1111' })).body.modules.locked, true);
+    assert.strictEqual((await post('/api/modules', { 'math-tube': { source: 'off' } })).status, 403);
+    modStates['math-tube'].save(JSON.stringify(stateWithPin('2222', { pinAt: Date.now() + 1000 })));
+    assert.strictEqual((await post('/api/modules', { pin: '1111', 'math-tube': { source: 'off' } })).status, 403);
+    assert.strictEqual((await post('/api/modules', { pin: '2222', 'math-tube': { source: 'off' } })).body.modules['math-tube'].source, 'off');
 });
 
 // ---- built bundle ----------------------------------------------------------------
@@ -915,9 +933,9 @@ test('built ES5 bundle boots and injects the real bundled TizenTube end to end',
         { id: 'screentime', label: `Screen Time ${stMeta.version} (bundled)`, loaded: true, warning: null },
         { id: 'math-tube', label: `Math Tube ${mtMeta.version} (bundled)`, loaded: true, warning: null }
     ]);
-    assert.match(mathTube, /^window\.__ytmodMathHost=\{"api":1,"seed":null,"launchId":"\d+"\};/);
+    assert.match(mathTube, /^window\.__ytmodMathHost=\{"api":1,"seed":null,"launchId":"\d+","pin":\{"pin":null,.*?\}\};/);
     assert.ok(mathTube.includes(`/*! Math Tube ${mtMeta.version} |`) && mathTube.includes('__ytmodMathTube'));
-    assert.match(screenTime, /^window\.__ytmodHost=\{"api":1,"seed":null,"launchId":"\d+"\};/);
+    assert.match(screenTime, /^window\.__ytmodHost=\{"api":1,"seed":null,"launchId":"\d+","pin":\{"pin":null,.*?\}\};/);
     assert.ok(screenTime.includes(`/*! Screen Time ${stMeta.version} |`) && screenTime.includes('__ytmodScreenTime'));
 });
 

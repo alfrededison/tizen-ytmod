@@ -13,9 +13,6 @@
     // How long "5 minutes" and the reason for the grace stay up. Counted in ticks
     // (seconds), not by the clock, which someone may set back meanwhile.
     var HEADS_UP_TICKS = 8;
-    // The other built-in module, modules/math-tube.
-    var MATH_TUBE = '__ytmodMathTube';
-    var MATH_TUBE_STORAGE = 'ytmod.mathtube.v1';
 
     function start(win) {
         if (win.__ytmodScreenTime) return;
@@ -32,10 +29,10 @@
             host: host,
             storageKey: STORAGE_KEY,
             strings: ST.strings,
+            needsPin: true,
             ui: { id: 'ytmod-screentime' },
             step: step,
-            settingsScreen: settingsScreen,
-            syncPin: syncPin
+            settingsScreen: settingsScreen
         });
         var ui = shell.ui;
         var t = shell.t;
@@ -117,12 +114,6 @@
 
         // ---- screens ------------------------------------------------------------
 
-        // One PIN for a parent to remember: when Math Tube already has one, it
-        // is asked for instead of letting whoever sits there choose another.
-        function syncPin() {
-            if (!model.hasPin()) model.adoptPin(ST.shell.pinOf(win, MATH_TUBE, MATH_TUBE_STORAGE), now());
-        }
-
         function settingsScreen() {
             function minutes(n) { return t('min', { n: n }); }
 
@@ -149,7 +140,6 @@
                     if (c.daily && !model.hasSession()) {
                         list.push({ label: t('addToday'), run: function () { model.addToday(15, now()); commit(); ui.toast(t('added')); } });
                     }
-                    list.push({ label: t('changePin'), run: function () { shell.choosePin(function () { }); } });
                     return list;
                 }
             }));
@@ -259,7 +249,7 @@
         // ---- the loop -------------------------------------------------------------
 
         function step() {
-            view = model.tick(now(), { visible: doc.visibilityState !== 'hidden', video: yt.videoInfo(win) });
+            view = model.tick(now(), { on: shell.ready(), visible: doc.visibilityState !== 'hidden', video: yt.videoInfo(win) });
             var wasBlocking = blocking;
             blocking = view.mode === 'locked' || view.mode === 'break';
             if (!blocking) shell.setBase(null);
@@ -304,11 +294,11 @@
         };
 
         save();
-        guarded(step)();
-        win.setInterval(guarded(step), Math.max(16, Math.round(1000 / shell.scale)));
+        shell.step();
+        win.setInterval(shell.step, Math.max(16, Math.round(1000 / shell.scale)));
         win.setInterval(guarded(enforce), 500);
         win.setTimeout(guarded(function () {
-            if (model.hasPin() || model.hints() >= 3) return;
+            if (shell.ready() || model.hints() >= 3) return;
             model.hintShown(now());
             save();
             ui.toast(t('hintSetup'), 9000);
