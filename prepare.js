@@ -3,11 +3,11 @@
 // Build hook (called by tbox-build after staging): copies the pinned
 // TizenTube userscript from node_modules into the package, so the app works
 // without any CDN (pin the version in package.json), and builds the
-// Screen Time module from modules/screentime as the package's bundled copy.
+// built-in modules from modules/ as the package's bundled copies.
 
 const fs = require('fs');
 const path = require('path');
-const { buildModule } = require('./scripts/lib/build-module');
+const { buildModule, MODULES } = require('./scripts/lib/build-module');
 
 module.exports = async function prepare({ stage, appDir, root }) {
     const pkgJson = require.resolve('@foxreis/tizentube/package.json', { paths: [appDir] });
@@ -23,10 +23,12 @@ module.exports = async function prepare({ stage, appDir, root }) {
     for (const name of ['LICENSE', 'LICENSE.md']) {
         if (fs.existsSync(path.join(pkgDir, name))) fs.copyFileSync(path.join(pkgDir, name), path.join(out, 'LICENSE'));
     }
-    const screenTime = buildModule(root);
-    fs.writeFileSync(path.join(out, 'screentime.js'), screenTime.code);
-    fs.writeFileSync(path.join(out, 'screentime.meta.json'), JSON.stringify({ version: screenTime.version }, null, 2));
+    const built = Object.keys(MODULES).map((id) => buildModule(root, id));
+    for (const m of built) {
+        fs.writeFileSync(path.join(out, m.id + '.js'), m.code);
+        fs.writeFileSync(path.join(out, m.id + '.meta.json'), JSON.stringify({ version: m.version }, null, 2));
+    }
 
     const kb = (fs.statSync(src).size / 1024).toFixed(0);
-    return `bundled TizenTube ${version} (${kb} KB) + Screen Time ${screenTime.version} (${(screenTime.code.length / 1024).toFixed(0)} KB)`;
+    return [`bundled TizenTube ${version} (${kb} KB)`].concat(built.map((m) => `${m.name} ${m.version} (${(m.code.length / 1024).toFixed(0)} KB)`)).join(' + ');
 };

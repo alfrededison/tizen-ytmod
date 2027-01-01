@@ -1,14 +1,17 @@
 'use strict';
 
-// Screen Time's hooks into YouTube TV (modules/screentime/src/yt.js), against
+// The built-in modules' hooks into YouTube TV (modules/shared/yt.js), against
 // stand-ins for the page: the Settings entry must appear with and without
 // TizenTube, in either load order, and its command must reach us even though
 // TizenTube's resolveCommand wrapper claims every customAction.
 
 const test = require('node:test');
 const assert = require('node:assert');
-const { yt } = require('../modules/screentime/src/yt.js');
+const { yt } = require('../modules/shared/yt.js');
 
+const ID = 'screentime';
+const CATEGORY_ID = yt.categoryOf(ID);
+const COMMAND_KEY = yt.commandOf(ID);
 const LABELS = { title: 'Screen Time', summary: 'Viewing limits' };
 
 const category = (id) => ({ settingCategoryCollectionRenderer: { categoryId: id, items: [] } });
@@ -44,42 +47,42 @@ function installTizenTubeLike(win, calls = []) {
 
 test('the entry is added to the settings response only, once', () => {
     const s = settingsResponse();
-    assert.strictEqual(yt.addToSettings(s, LABELS), true);
-    assert.deepStrictEqual(ids(s), [yt.CATEGORY_ID, 'ACCOUNT', 'PLAYBACK']);
+    assert.strictEqual(yt.addToSettings(s, ID, LABELS), true);
+    assert.deepStrictEqual(ids(s), [CATEGORY_ID, 'ACCOUNT', 'PLAYBACK']);
     const entry = s.items[0].settingCategoryCollectionRenderer.items[0].settingActionRenderer;
     assert.strictEqual(entry.title.runs[0].text, 'Screen Time');
-    assert.ok(entry.serviceEndpoint[yt.COMMAND_KEY]);
+    assert.ok(entry.serviceEndpoint[COMMAND_KEY]);
     assert.strictEqual(entry.serviceEndpoint.customAction, undefined);
-    assert.strictEqual(yt.addToSettings(s, LABELS), false);
+    assert.strictEqual(yt.addToSettings(s, ID, LABELS), false);
     assert.strictEqual(s.items.length, 3);
 
     for (const other of [null, 5, 'x', [], {}, { items: [] }, { title: { runs: [] }, items: [{ gridRenderer: {} }] },
         { title: { runs: [] }, items: 'no' }, { title: { simpleText: 'x' }, items: [category('A')] }]) {
         const before = JSON.stringify(other);
-        assert.strictEqual(yt.addToSettings(other, LABELS), false);
+        assert.strictEqual(yt.addToSettings(other, ID, LABELS), false);
         assert.strictEqual(JSON.stringify(other), before);
     }
 });
 
 test('JSON.parse is wrapped: with TizenTube, in either load order, both entries are there', () => {
     const text = JSON.stringify(settingsResponse());
-    const opts = { labels: () => LABELS, onOpen() { } };
+    const opts = { id: ID, labels: () => LABELS, onOpen() { } };
 
     const alone = fakeWindow();
     yt.installSettingsEntry(alone, opts);
-    assert.deepStrictEqual(ids(alone.JSON.parse(text)), [yt.CATEGORY_ID, 'ACCOUNT', 'PLAYBACK']);
+    assert.deepStrictEqual(ids(alone.JSON.parse(text)), [CATEGORY_ID, 'ACCOUNT', 'PLAYBACK']);
     assert.deepStrictEqual(alone.JSON.parse('{"a":[1,2]}'), { a: [1, 2] });
     assert.throws(() => alone.JSON.parse('{nope'), SyntaxError);
 
     const oursFirst = fakeWindow();
     yt.installSettingsEntry(oursFirst, opts);
     installTizenTubeLike(oursFirst);
-    assert.deepStrictEqual(ids(oursFirst.JSON.parse(text)), ['tizentube_category', yt.CATEGORY_ID, 'ACCOUNT', 'PLAYBACK']);
+    assert.deepStrictEqual(ids(oursFirst.JSON.parse(text)), ['tizentube_category', CATEGORY_ID, 'ACCOUNT', 'PLAYBACK']);
 
     const theirsFirst = fakeWindow();
     installTizenTubeLike(theirsFirst);
     yt.installSettingsEntry(theirsFirst, opts);
-    assert.deepStrictEqual(ids(theirsFirst.JSON.parse(text)), ['tizentube_category', yt.CATEGORY_ID, 'ACCOUNT', 'PLAYBACK']);
+    assert.deepStrictEqual(ids(theirsFirst.JSON.parse(text)), ['tizentube_category', CATEGORY_ID, 'ACCOUNT', 'PLAYBACK']);
 });
 
 test('the entry\'s command opens the settings and nothing else is intercepted', () => {
@@ -90,11 +93,11 @@ test('the entry\'s command opens the settings and nothing else is intercepted', 
         other: { notAnInstance: true },
         empty: null
     });
-    const entry = yt.installSettingsEntry(win, { labels: () => LABELS, onOpen() { opened++; } });
+    const entry = yt.installSettingsEntry(win, { id: ID, labels: () => LABELS, onOpen() { opened++; } });
     assert.strictEqual(entry.commands, 1);
 
     const resolve = (cmd) => win._yttv.app.instance.resolveCommand(cmd);
-    assert.strictEqual(resolve({ [yt.COMMAND_KEY]: { action: 'OPEN' } }), true);
+    assert.strictEqual(resolve({ [COMMAND_KEY]: { action: 'OPEN' } }), true);
     assert.strictEqual(opened, 1);
     assert.strictEqual(resolve({ browseEndpoint: {} }), 'original');
     assert.strictEqual(seen.length, 1);
@@ -102,16 +105,27 @@ test('the entry\'s command opens the settings and nothing else is intercepted', 
     // Looking again does not wrap a second time.
     entry.patch();
     entry.patch();
-    resolve({ [yt.COMMAND_KEY]: {} });
+    resolve({ [COMMAND_KEY]: {} });
     assert.strictEqual(opened, 2);
     assert.strictEqual(entry.commands, 1);
+});
+
+test('two modules on one page each have their entry, in the order they came, and their own command', () => {
+    const opened = [];
+    const win = fakeWindow({ app: { instance: { resolveCommand: () => 'original' } } });
+    for (const id of ['screentime', 'mathtube']) yt.installSettingsEntry(win, { id, labels: () => LABELS, onOpen: () => opened.push(id) });
+    installTizenTubeLike(win);
+    assert.deepStrictEqual(ids(win.JSON.parse(JSON.stringify(settingsResponse()))),
+        ['tizentube_category', yt.categoryOf('screentime'), yt.categoryOf('mathtube'), 'ACCOUNT', 'PLAYBACK']);
+    for (const id of ['mathtube', 'screentime']) assert.strictEqual(win._yttv.app.instance.resolveCommand({ [yt.commandOf(id)]: {} }), true);
+    assert.deepStrictEqual(opened, ['mathtube', 'screentime']);
 });
 
 test('the command still reaches us behind TizenTube\'s wrapper, and a resolver that appears later is patched', () => {
     let opened = 0;
     const claimed = [];
     const win = fakeWindow();
-    const entry = yt.installSettingsEntry(win, { labels: () => LABELS, onOpen() { opened++; } });
+    const entry = yt.installSettingsEntry(win, { id: ID, labels: () => LABELS, onOpen() { opened++; } });
     assert.strictEqual(entry.commands, 0);
 
     // YouTube creates its resolver and a JSON reference of its own after we loaded.
@@ -123,7 +137,7 @@ test('the command still reaches us behind TizenTube\'s wrapper, and a resolver t
 
     installTizenTubeLike(win, claimed);
     const resolve = (cmd) => win._yttv.app.instance.resolveCommand(cmd);
-    assert.strictEqual(resolve({ [yt.COMMAND_KEY]: {} }), true);
+    assert.strictEqual(resolve({ [COMMAND_KEY]: {} }), true);
     assert.strictEqual(opened, 1);
     assert.strictEqual(resolve({ customAction: { action: 'TT_SETTINGS_SHOW' } }), true);
     assert.deepStrictEqual(claimed, ['TT_SETTINGS_SHOW']);

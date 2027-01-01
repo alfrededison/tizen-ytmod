@@ -10,7 +10,7 @@
   },
   "scripts": {
     "build": "tbox-build",
-    "build:screentime": "node scripts/build-module.js",
+    "build:screentime": "node scripts/build-module.js screentime",
     "bump:ytmod": "tbox-bump ytmod",
     "bump:screentime": "tbox-bump screentime",
     "sign": "tbox-sign",
