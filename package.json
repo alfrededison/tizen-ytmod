@@ -2,7 +2,7 @@
   "name": "tizen-ytmod",
   "version": "0.3.0",
   "private": true,
-  "description": "YT Mod: YouTube TV on Samsung Tizen TVs with the TizenTube userscript (ad blocking, SponsorBlock), Screen Time viewing limits and your own modules, injected over DevTools via Developer Mode host 127.0.0.1.",
+  "description": "YT Mod: YouTube TV on Samsung Tizen TVs with the TizenTube userscript (ad blocking, SponsorBlock), Screen Time viewing limits, Math Tube questions and your own modules, injected over DevTools via Developer Mode host 127.0.0.1.",
   "license": "GPL-3.0-only",
   "repository": {
     "type": "git",
@@ -11,8 +11,10 @@
   "scripts": {
     "build": "tbox-build",
     "build:screentime": "node scripts/build-module.js screentime",
+    "build:math-tube": "node scripts/build-module.js math-tube",
     "bump:ytmod": "tbox-bump ytmod",
     "bump:screentime": "tbox-bump screentime",
+    "bump:math-tube": "tbox-bump math-tube",
     "sign": "tbox-sign",
     "cert": "tbox-cert",
     "push": "tbox-push",
@@ -31,6 +33,11 @@
         "label": "Screen Time",
         "tag": "screentime-v",
         "dirs": ["modules/screentime"]
+      },
+      "math-tube": {
+        "label": "Math Tube",
+        "tag": "math-tube-v",
+        "dirs": ["modules/math-tube"]
       }
     }
   },

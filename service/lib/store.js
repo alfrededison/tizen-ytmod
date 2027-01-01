@@ -9,22 +9,27 @@ var path = require('path');
 var modulesLib = require('./modules');
 
 // source/version: where TizenTube comes from. modules: what else is injected
-// (see modules.js); Screen Time is on unless a parent turns it off.
+// (see modules.js); the built-in ones are on unless a parent turns them off,
+// and do nothing until a parent sets them up inside YouTube.
 var DEFAULTS = {
     source: 'bundled',
     version: 'latest',
-    modules: { screentime: { source: 'bundled', version: 'latest' }, custom: [] }
+    modules: { custom: [] }
 };
+modulesLib.BUILT_IN.forEach(function (mod) { DEFAULTS.modules[mod.id] = { source: 'bundled', version: 'latest' }; });
 
 function isVersion(v) {
     return typeof v === 'string' && (v === 'latest' || /^\d+\.\d+\.\d+$/.test(v));
 }
 
 function sanitizeModules(m) {
-    var out = { screentime: { source: DEFAULTS.modules.screentime.source, version: DEFAULTS.modules.screentime.version }, custom: [] };
-    var st = m && m.screentime;
-    if (st && (st.source === 'off' || st.source === 'bundled' || st.source === 'github')) out.screentime.source = st.source;
-    if (st && isVersion(st.version)) out.screentime.version = st.version;
+    var out = { custom: [] };
+    modulesLib.BUILT_IN.forEach(function (mod) {
+        var wanted = m && m[mod.id];
+        var setting = out[mod.id] = { source: DEFAULTS.modules[mod.id].source, version: DEFAULTS.modules[mod.id].version };
+        if (wanted && (wanted.source === 'off' || wanted.source === 'bundled' || wanted.source === 'github')) setting.source = wanted.source;
+        if (wanted && isVersion(wanted.version)) setting.version = wanted.version;
+    });
     var custom = m && Array.isArray(m.custom) ? m.custom : [];
     var seen = {};
     for (var i = 0; i < custom.length && out.custom.length < modulesLib.MAX_CUSTOM; i++) {

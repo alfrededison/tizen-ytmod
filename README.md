@@ -2,7 +2,7 @@
 
 YouTube's own TV web app (`https://www.youtube.com/tv`) with the [TizenTube](https://github.com/reisxd/TizenTube) userscript injected: ad blocking, SponsorBlock, DeArrow, speed control and the rest of TizenTube's settings. No TizenBrew, and no CDN at runtime.
 
-It also loads **modules** next to TizenTube: the built-in [Screen Time](#screen-time) (viewing limits for children) and [your own scripts](#custom-modules).
+It also loads **modules** next to TizenTube: the built-in [Screen Time](#screen-time) (viewing limits for children) and [Math Tube](#math-tube) (a sum to solve every few minutes), and [your own scripts](#custom-modules).
 
 It needs Developer Mode with Host PC IP **127.0.0.1**, the same setup as the [TV Installer](https://github.com/alfrededison/tizen-toolbox), which is also the easiest way to put it on the TV. This repo was split out of tizen-toolbox; the app on the TV is the same one (same ID, same data).
 
@@ -45,13 +45,14 @@ TizenTube's own settings live inside YouTube as before (its menu in the YouTube 
 **▼ or RED on the splash** lists the modules: scripts injected into YouTube before TizenTube.
 
 - **Screen Time** is built in and on by default. OK on it chooses **Off**, **Bundled** (the copy in the package), **Latest from GitHub** or a specific release; releases are downloaded once and cached, and a failed download falls back to the cache, then to the bundled copy. Screen Time is never dropped because something else went wrong: whatever fails, the bundled copy runs.
+- **Math Tube** is built in as well, with the same choices. It asks nothing until a parent sets it up.
 - **Add a module…** takes the https address of a `.js` file (see [Custom modules](#custom-modules)).
 
-Once Screen Time has a parent PIN, this screen asks for it: otherwise switching the module off would be the way around it.
+Once Screen Time or Math Tube has a parent PIN, this screen asks for it: otherwise switching the module off would be the way around it.
 
 | Modules | Screen Time version |
 | --- | --- |
-| ![Modules: Screen Time, a custom module, and Add a module](docs/screenshots/modules.png) | ![Screen Time: off, bundled, latest from GitHub, or a specific release](docs/screenshots/screen-time-version.png) |
+| ![Modules: Screen Time, Math Tube, a custom module, and Add a module](docs/screenshots/modules.png) | ![Screen Time: off, bundled, latest from GitHub, or a specific release](docs/screenshots/screen-time-version.png) |
 | **Parent PIN** | **Add a module** |
 | ![Parent PIN pad protecting the modules](docs/screenshots/modules-pin.png) | ![Add a module: a field for the https address of a .js file](docs/screenshots/add-module.png) |
 
@@ -99,12 +100,30 @@ Things to know:
 - The entry in YouTube's Settings hooks into YouTube's internals, like TizenTube's own entry, and can disappear when YouTube changes. The YELLOW button does not depend on it.
 - English and Vietnamese, following YouTube's language.
 
+### Math Tube
+
+Stops YouTube every few minutes with a multiple-choice sum. The right answer starts the video again; after a wrong one the right answer is shown for 4 seconds and another sum comes, until one is right. Each further wrong answer in a row takes longer, 8, 16, then 30 seconds, so that working it out is quicker than guessing, unless a guess is lucky (one in four). Opening YouTube again before a right answer starts the wait over. The other ways out are the parent PIN and leaving YouTube, and the question is still there when YouTube is opened again.
+
+| The question | A wrong answer | Settings |
+| --- | --- | --- |
+| ![Math time! A sum with four answers to choose from](docs/screenshots/math-question.png) | ![Not quite! The right answer is marked, another sum is coming](docs/screenshots/math-wrong.png) | ![Math Tube settings: how often a question comes, and how hard](docs/screenshots/math-settings.png) |
+
+Set it up inside YouTube: open YouTube's *Settings* and choose *Math Tube*. With Screen Time switched off, the **YELLOW** button opens it too.
+
+| Setting | What it does |
+| --- | --- |
+| A question after every | 5/10/15/20/30/45 minutes of YouTube on screen (browsing included), counted from the last right answer. *Off* until you choose. The last minute is counted down in a card at the top left. |
+| Difficulty | 1: + − up to 10 · 2: up to 20 · 3: up to 100 · 4: up to 100, and the times tables (× ÷) · 5: + − up to 1000, × ÷ two-digit numbers by one digit. |
+| Change PIN | Only without Screen Time: otherwise Screen Time's PIN is the one for both. |
+
+Next to Screen Time: no question comes up during an eye break, on the lock screen or while the last video may finish. Time spent on a question counts as viewing time for Screen Time's limits.
+
 ### Custom modules
 
 *Add a module…* asks for the full `https://` address of a JavaScript file (a file on GitHub Pages, a raw gist, your own server) and loads it once to check it. Up to 10 modules; each can be switched off or removed.
 
-- The file is downloaded again on every start, so edits arrive without touching the TV. The address must have a certificate the TV can verify (and may not redirect to plain `http`): unlike the TizenTube download, which is checked against the registry's hash, nothing else vouches for this file. The same goes for Screen Time releases from GitHub, so a TV whose root certificates are too old for GitHub keeps the bundled Screen Time. Offline, the last downloaded copy is used; a module that was never downloaded is skipped, and the start toast says so.
-- Order: Screen Time, then your modules in list order, then TizenTube. A module runs once `<body>` exists, in YouTube's main frame, on every (re)load. One that throws is reported in a toast and the log; the others still run.
+- The file is downloaded again on every start, so edits arrive without touching the TV. The address must have a certificate the TV can verify (and may not redirect to plain `http`): unlike the TizenTube download, which is checked against the registry's hash, nothing else vouches for this file. The same goes for the releases of the built-in modules on GitHub, so a TV whose root certificates are too old for GitHub keeps the bundled ones. Offline, the last downloaded copy is used; a module that was never downloaded is skipped, and the start toast says so.
+- Order: Screen Time, Math Tube, then your modules in list order, then TizenTube. A module runs once `<body>` exists, in YouTube's main frame, on every (re)load. One that throws is reported in a toast and the log; the others still run.
 - **A module can do anything in YouTube, including with your Google account.** Only add scripts you wrote or trust, and remember that whoever controls that address controls what runs on your TV.
 
 ## How it works
@@ -125,16 +144,16 @@ YT Mod UI ──POST /api/launch──▶ YT Mod service (127.0.0.1:8094)
 1. The UI registers the remote's media, colour and number keys and turns the screensaver off (app-wide settings that survive the hand-off), then asks the service to start.
 2. The service checks Developer Mode and resolves the userscript *while the UI is still on screen*, so setup problems are shown there.
 3. The UI exits; the service has sdbd relaunch it in debug mode, finds the DevTools target (trying 127.0.0.1, then the TV's LAN IP), navigates it to YouTube TV and injects the modules and the userscript into every new YouTube main-frame context (reloads included).
-4. While YouTube runs, the service asks Screen Time every 5 seconds for its changed state and stores it; the module gets it back on the next launch.
+4. While YouTube runs, the service asks Screen Time and Math Tube every 5 seconds for their changed state and stores it; each module gets it back on the next launch.
 5. When YouTube is closed, DevTools disconnects and the service goes idle until the next launch.
 
 This is the same technique as TizenTube's standalone injector (GPL-3.0), rebuilt on tizen-toolbox's `sdb-core` with a bundled, pinned userscript. The local API only answers the app's own UI (127.0.0.1, no web origins).
 
-## Updating Screen Time
+## Updating Screen Time and Math Tube
 
-- On the TV: ▼/RED → Screen Time → *Latest from GitHub* (or a version).
-- In the package: it is built from [`modules/screentime`](modules/screentime) and [`modules/shared`](modules/shared) (plain ES5, no dependencies) whenever YT Mod is built. `npm run build:screentime` builds just the module into `dist/screentime.js`.
-- To publish a release: `npm run bump:screentime -- patch`, commit to `main`, then push a `screentime-v<version>` tag (see [Releasing](#releasing)).
+- On the TV: ▼/RED → the module → *Latest from GitHub* (or a version).
+- In the package: they are built from [`modules/screentime`](modules/screentime) and [`modules/math-tube`](modules/math-tube), each together with [`modules/shared`](modules/shared) (plain ES5, no dependencies), whenever YT Mod is built. `npm run build:screentime` and `npm run build:math-tube` build just the module into `dist/`.
+- To publish a release: `npm run bump:screentime -- patch` (or `bump:math-tube`), commit to `main`, then push a `screentime-v<version>` (`math-tube-v<version>`) tag (see [Releasing](#releasing)).
 
 ## Updating TizenTube
 
@@ -153,13 +172,14 @@ This is the same technique as TizenTube's standalone injector (GPL-3.0), rebuilt
 ```sh
 npm install
 npm run build                 # dist/ytmod.wgt, or ytmod-unsigned.wgt without certs/
-npm test                      # the launch flow against a fake sdbd / DevTools / npm registry / GitHub, Screen Time's rules,
+npm test                      # the launch flow against a fake sdbd / DevTools / npm registry / GitHub, the rules of Screen Time and Math Tube,
                               # the real modules in headless Chrome (skipped without Chrome), and the built
                               # service bundle (skipped before the first build)
 npm run build:screentime      # only the Screen Time module -> dist/screentime.js
+npm run build:math-tube       # only the Math Tube module -> dist/math-tube.js
 ```
 
-- `service/` runs on the TV's old Node and `ui/` and `modules/` on its old Chromium: ES5 syntax and APIs only. The service is bundled with ncc and transpiled with Babel, Screen Time is plain concatenated files, and both builds fail if the result does not parse as ES5.
+- `service/` runs on the TV's old Node and `ui/` and `modules/` on its old Chromium: ES5 syntax and APIs only. The service is bundled with ncc and transpiled with Babel, the modules are plain concatenated files, and both builds fail if the result does not parse as ES5.
 - The SDB client, the downloader and the build tools come from [tizen-toolbox](https://github.com/alfrededison/tizen-toolbox#shared-packages) as `.tgz` files attached to its `packages-v*` releases; `package.json` names them by address. To move to a newer release, change the tag in the three addresses and run `npm install`.
 - Signing uses `certs/author.p12`, `certs/distributor.p12` and `certs/password.txt` (git-ignored), the same files as tizen-toolbox: copy that folder here, or run `npm run cert -- import`. Without them the build is unsigned, which is what the Installer wants anyway.
 - `TBOX_SDB_PORT`, `TBOX_DEVAPI_URL`, `TBOX_USERSCRIPT_DIR`, `TBOX_NPM_REGISTRY` and `TBOX_GITHUB_API` point the service at fakes (see `test/`).
@@ -172,6 +192,7 @@ From `main`, by pushing a tag that matches a version:
 | --- | --- | --- | --- |
 | YT Mod | `npm run bump:ytmod -- patch` | `v0.1.3` | `ytmod-unsigned.wgt` (marked *Latest*) |
 | Screen Time | `npm run bump:screentime -- patch` | `screentime-v0.1.1` | `screentime.js` |
+| Math Tube | `npm run bump:math-tube -- patch` | `math-tube-v0.1.1` | `math-tube.js` |
 
 ```sh
 npm run bump:ytmod -- minor          # updates config.xml, package.json, the service VERSION and package-lock
@@ -179,7 +200,7 @@ git commit -am "YT Mod 0.2.0" && git push
 git tag v0.2.0 && git push origin v0.2.0
 ```
 
-The workflow (`.github/workflows/release.yml`) fails if the tag doesn't match the version, runs the tests, builds and publishes the release. YT Mod releases are the repo's *Latest*, so `alfrededison/tizen-ytmod` in the Installer means the app; Screen Time releases carry only `screentime.js`, which YT Mod finds by tag on the TV.
+The workflow (`.github/workflows/release.yml`) fails if the tag doesn't match the version, runs the tests, builds and publishes the release. YT Mod releases are the repo's *Latest*, so `alfrededison/tizen-ytmod` in the Installer means the app; module releases carry only the module's `.js` file, which YT Mod finds by tag on the TV.
 
 ## Tested on
 
@@ -189,7 +210,7 @@ The workflow (`.github/workflows/release.yml`) fails if the tag doesn't match th
 - Screen Time: its entry in YouTube's Settings, *Exit YouTube* closing the app from the youtube.com page, the language following the TV, and the alarm clock's look and movement.
 - The on-screen keyboard in *Add a module…*.
 
-Other models and Tizen versions have not been tried yet. On a web engine without `element.animate()` the alarm clock is shown still; everything else works the same.
+Math Tube has only been tested in desktop Chrome so far. Other models and Tizen versions have not been tried yet. On a web engine without `element.animate()` the alarm clock is shown still; everything else works the same.
 
 ## Credits & license
 

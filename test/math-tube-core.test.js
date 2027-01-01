@@ -1,0 +1,174 @@
+'use strict';
+
+// Math Tube's rules (modules/math-tube/src/core.js), driven with a fake clock:
+// one tick a second, like the page does.
+
+const test = require('node:test');
+const assert = require('node:assert');
+const { core } = require('../modules/math-tube/src/core.js');
+
+const T0 = new Date(2026, 11, 15, 10, 0, 0).getTime();
+const WATCHING = { visible: true, held: false };
+
+// The same "random" numbers on every run.
+function seeded(seed) {
+    return () => {
+        seed = (seed * 1103515245 + 12345) % 2147483648;
+        return seed / 2147483648;
+    };
+}
+
+function make(config, state) {
+    const m = core.create({ state, random: seeded(7) });
+    if (!m.hasPin()) m.setPin('1234', T0, 'abcdef0123456789');
+    if (config) m.setConfig(config, T0);
+    return m;
+}
+
+const restart = (m) => core.create({ state: JSON.parse(JSON.stringify(m.state())), random: seeded(8) });
+
+function run(m, start, seconds, env = WATCHING) {
+    let view;
+    for (let i = 0; i <= seconds; i++) view = m.tick(start + i * 1000, env);
+    return { view, end: start + seconds * 1000 };
+}
+
+const right = (m) => m.question().choices.indexOf(m.question().answer);
+const wrong = (m) => (right(m) + 1) % 4;
+
+test('every level: the sum is right, stays in its range, and has four different choices with one right', () => {
+    const max = { 1: 10, 2: 20, 3: 100, 4: 100, 5: 1000 };
+    const does = { '+': (a, b) => a + b, '-': (a, b) => a - b, '*': (a, b) => a * b, '/': (a, b) => a / b };
+    for (const level of core.LEVEL) {
+        const random = seeded(level);
+        const ops = new Set();
+        const places = new Set();
+        for (let i = 0; i < 3000; i++) {
+            const q = core.makeQuestion(level, random);
+            const text = `level ${level}: ${JSON.stringify(q)}`;
+            ops.add(q.op);
+            places.add(q.choices.indexOf(q.answer));
+            assert.strictEqual(does[q.op](q.a, q.b), q.answer, text);
+            assert.strictEqual(q.choices.length, 4, text);
+            assert.strictEqual(new Set(q.choices).size, 4, text);
+            for (const n of [q.a, q.b, ...q.choices]) assert.ok(Number.isInteger(n) && n >= 0, text);
+            assert.ok(q.choices.includes(q.answer), text);
+            if (q.op === '+' || q.op === '-') assert.ok(q.a <= max[level] && q.answer <= max[level], text);
+            else assert.ok(Math.min(q.a, q.b) >= 2, text);
+        }
+        assert.deepStrictEqual([...ops].sort(), level < 4 ? ['+', '-'] : ['*', '+', '-', '/']);
+        assert.strictEqual(places.size, 4, 'the right answer can be anywhere');
+    }
+    // The ends of what a random source may give.
+    for (const edge of [0, 1 - 1e-9]) for (const level of core.LEVEL) assert.strictEqual(new Set(core.makeQuestion(level, () => edge).choices).size, 4);
+});
+
+test('nothing is asked without a PIN, or with the interval off', () => {
+    const noPin = core.create({});
+    noPin.setConfig({ every: 5 }, T0);
+    assert.deepStrictEqual(run(noPin, T0, 600).view, { mode: 'off', dueInSec: null });
+    const off = make();
+    assert.strictEqual(off.config().every, 0, 'off until a parent chooses');
+    assert.deepStrictEqual(run(off, T0, 600).view, { mode: 'ok', dueInSec: null });
+    assert.strictEqual(off.leftSec(), null);
+});
+
+test('a question comes after the set time and stays until it is answered right; then the time starts again', () => {
+    const m = make({ every: 5 });
+    let r = run(m, T0, 299);
+    assert.deepStrictEqual(r.view, { mode: 'ok', dueInSec: 1 });
+    r = run(m, r.end, 1);
+    assert.strictEqual(r.view.mode, 'quiz');
+    assert.strictEqual(run(m, r.end, 600).view.mode, 'quiz');
+
+    for (let i = 0; i < 20; i++) {
+        const before = JSON.stringify(m.question());
+        assert.strictEqual(m.answer(wrong(m), r.end), false);
+        assert.strictEqual(JSON.stringify(m.question()), before, 'it stays, to be shown with the right answer');
+        m.nextQuestion();
+        assert.notStrictEqual(JSON.stringify(m.question()), before, 'then it is another one');
+        assert.strictEqual(m.tick(r.end, WATCHING).mode, 'quiz');
+    }
+    assert.strictEqual(m.answer(right(m), r.end), true);
+    assert.deepStrictEqual(m.tick(r.end, WATCHING), { mode: 'ok', dueInSec: 300 });
+});
+
+test('wrong answers in a row wait longer and longer, over a restart too, until a right one', () => {
+    let m = make({ every: 5 });
+    let at = run(m, T0, 300).end;
+    assert.strictEqual(m.waitSec(), 0);
+    const waits = [];
+    for (let i = 0; i < 6; i++) {
+        m.answer(wrong(m), at);
+        assert.strictEqual(m.takeEvent(), true, 'saved at once');
+        waits.push(m.waitSec());
+        m = restart(m);
+    }
+    assert.deepStrictEqual(waits, [4, 8, 16, 30, 30, 30]);
+    m.answer(right(m), at);
+    at = run(m, at, 300).end;
+    m.answer(wrong(m), at);
+    assert.strictEqual(m.waitSec(), 4);
+    m.skip(at);
+    assert.strictEqual(m.waitSec(), 0);
+});
+
+test('a restart neither drops a waiting question nor gives the time back', () => {
+    let m = make({ every: 5 });
+    run(m, T0, 200);
+    m = restart(m);
+    assert.deepStrictEqual(run(m, T0 + 3600000, 50).view, { mode: 'ok', dueInSec: 50 });
+    run(m, T0 + 3650000, 50);
+    m = restart(m);
+    assert.strictEqual(m.tick(T0 + 7200000, WATCHING).mode, 'quiz');
+    m.skip(T0 + 7200000);
+    assert.strictEqual(restart(m).tick(T0 + 7201000, WATCHING).mode, 'ok');
+});
+
+test('only viewing counts: not a hidden page, a sleeping TV, or while something else has the screen', () => {
+    const m = make({ every: 5 });
+    run(m, T0, 100);
+    run(m, T0 + 100000, 600, { visible: false, held: false });
+    let v = run(m, T0 + 700000, 600, { visible: true, held: true }).view;
+    assert.deepStrictEqual(v, { mode: 'ok', dueInSec: null }, 'no countdown either');
+    assert.strictEqual(m.leftSec(), 200, 'but it is known what is left');
+    v = m.tick(T0 + 1301000, WATCHING);
+    assert.strictEqual(v.dueInSec, 199);
+    assert.strictEqual(m.tick(T0 + 9000000, WATCHING).dueInSec, 184, 'a long gap is 15 seconds at most');
+});
+
+test('settings: another interval starts afresh, another level asks another question, off takes it away', () => {
+    const m = make({ every: 30, level: 1 });
+    let r = run(m, T0, 20 * 60);
+    // On the way to 45 or 10 a parent passes intervals shorter than what was watched.
+    m.setConfig({ every: 10 }, r.end);
+    assert.deepStrictEqual(m.tick(r.end, WATCHING), { mode: 'ok', dueInSec: 600 });
+    r = run(m, r.end, 600);
+    assert.strictEqual(r.view.mode, 'quiz');
+    m.setConfig({ level: 5 }, r.end);
+    assert.strictEqual(m.tick(r.end, WATCHING).mode, 'quiz');
+    assert.deepStrictEqual(m.config(), { every: 10, level: 5 });
+    m.setConfig({ every: 0 }, r.end);
+    assert.deepStrictEqual(m.tick(r.end, WATCHING), { mode: 'ok', dueInSec: null });
+    m.setConfig({ every: 7, level: 99 }, r.end);
+    assert.deepStrictEqual(m.config(), { every: 0, level: 2 }, 'unknown values are refused');
+});
+
+test('PIN: another module\'s is taken over, and wrong tries still count', () => {
+    const m = make();
+    for (let i = 0; i < 4; i++) m.checkPin('0000', T0);
+    const other = core.create({});
+    other.setPin('9876', T0, '0123456789abcdef');
+    m.adoptPin(null, T0);
+    m.adoptPin({ scheme: 1, salt: 'x', hash: 'y' }, T0);
+    assert.strictEqual(restart(m).checkPin('1234', T0).ok, true, 'not a PIN: nothing changes');
+    m.adoptPin(other.state().pin, T0);
+    assert.deepStrictEqual(m.checkPin('1234', T0), { ok: false, lockedSec: 60 });
+    assert.deepStrictEqual(m.checkPin('9876', T0 + 60000), { ok: true });
+});
+
+test('state: bad data falls back to defaults', () => {
+    const clean = core.sanitize(null);
+    for (const bad of [undefined, 5, 'x', [], { config: { every: 3, level: '2' }, due: true, sinceSec: -1, pin: {} }]) assert.deepStrictEqual(core.sanitize(bad), clean);
+    assert.strictEqual(core.sanitize({ due: true, config: { every: 5 } }).due, true);
+});

@@ -32,10 +32,23 @@
         return list[(i + dir + list.length) % list.length];
     }
 
+    // The parent PIN another built-in module on this page has, or null. Read
+    // from where that module saves its state, so its version does not matter.
+    function pinOf(win, api, storageKey) {
+        if (!win[api]) return null;
+        try { return ST.base.pinRecord(JSON.parse(win.localStorage.getItem(storageKey)).pin); } catch (e) { return null; }
+    }
+
+    // Two presses of a key with no release between them are one long press, if
+    // they are no further apart than this: a remote repeats after about half a
+    // second. Later than that, the release got lost.
+    var REPEAT_MS = 700;
+
     // o: { name: the module's, host: what the service left for this module,
     //      storageKey, strings, ui: see ui.create,
     //      step(): one turn of the module's loop,
-    //      settingsScreen(): pushes the module's settings }
+    //      settingsScreen(): pushes the module's settings,
+    //      syncPin(): takes over the PIN of the other module, if it must }
     // The module's model goes in with use(), before anything else happens.
     function create(win, o) {
         var doc = win.document;
@@ -46,6 +59,7 @@
         var base = null;        // the screen a limit demands
         var acting = false;     // true while a step runs because a person chose something
         var held = {};          // keys whose keydown we swallowed
+        var downAt = {};        // when each key that is down was last reported
         var dirty = null;       // state JSON the service has not fetched yet
 
         // clockScale / clockBase exist for the tests and recordings: a session
@@ -167,6 +181,7 @@
         }
 
         function askPin(then) {
+            o.syncPin();
             push(pinPad(t('pinTitle'), function (pin) {
                 var r = model.checkPin(pin, now());
                 if (!r.ok) {
@@ -199,6 +214,7 @@
 
         function openSettings() {
             if (stack.length) return;
+            o.syncPin();
             if (model.hasPin()) askPin(o.settingsScreen); else choosePin(o.settingsScreen);
         }
 
@@ -209,15 +225,27 @@
             e.stopImmediatePropagation();
         }
 
+        // Also for keys that are not ours yet: one held since before a screen came
+        // up does not press anything on it. Not all TVs say e.repeat.
+        function isRepeat(e) {
+            var last = downAt[e.keyCode];
+            if (e.type === 'keyup') delete downAt[e.keyCode];
+            if (e.type !== 'keydown') return false;
+            downAt[e.keyCode] = Date.now();
+            return !!e.repeat || (last !== undefined && downAt[e.keyCode] - last < REPEAT_MS);
+        }
+
         var onKey = guarded(function (e) {
             var code = e.keyCode;
             var active = !!top();
+            var repeat = isRepeat(e);
             if (e.type === 'keydown') {
                 if (!active && code !== YELLOW) return;
                 held[code] = true;
                 swallow(e);
                 var k = ST.ui.intent(code);
-                if (!k) return;
+                // Holding an arrow moves on; holding OK is one press.
+                if (!k || (repeat && k === 'ok')) return;
                 if (k === 'yellow') openSettings();
                 else top().key(k);
                 refresh();
@@ -276,6 +304,8 @@
             pop: pop,
             // Closes everything a person opened; a limit's screen stays.
             clear: function () { stack = []; },
+            // Whether a person has one of them open.
+            isOpen: function () { return stack.length > 0; },
             base: function () { return base; },
             setBase: function (screen) { base = screen; },
             refresh: refresh,
@@ -292,5 +322,5 @@
         };
     }
 
-    ST.shell = { create: create, minutesUp: minutesUp, clock: clock, countdown: countdown };
+    ST.shell = { create: create, pinOf: pinOf, minutesUp: minutesUp, clock: clock, countdown: countdown };
 })(typeof __ST !== 'undefined' ? __ST : module.exports);

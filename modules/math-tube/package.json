@@ -1,0 +1,8 @@
+{
+  "name": "tizen-ytmod-math-tube",
+  "version": "0.1.0",
+  "description": "Math Tube: a YT Mod module that stops YouTube TV every few minutes until a multiple-choice sum is answered right.",
+  "private": true,
+  "license": "GPL-3.0-only",
+  "main": "src/core.js"
+}
