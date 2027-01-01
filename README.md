@@ -133,7 +133,7 @@ This is the same technique as TizenTube's standalone injector (GPL-3.0), rebuilt
 ## Updating Screen Time
 
 - On the TV: ▼/RED → Screen Time → *Latest from GitHub* (or a version).
-- In the package: it is built from [`modules/screentime`](modules/screentime) (plain ES5, no dependencies) whenever YT Mod is built. `npm run build:screentime` builds just the module into `dist/screentime.js`.
+- In the package: it is built from [`modules/screentime`](modules/screentime) and [`modules/shared`](modules/shared) (plain ES5, no dependencies) whenever YT Mod is built. `npm run build:screentime` builds just the module into `dist/screentime.js`.
 - To publish a release: `npm run bump:screentime -- patch`, commit to `main`, then push a `screentime-v<version>` tag (see [Releasing](#releasing)).
 
 ## Updating TizenTube
@@ -159,7 +159,7 @@ npm test                      # the launch flow against a fake sdbd / DevTools /
 npm run build:screentime      # only the Screen Time module -> dist/screentime.js
 ```
 
-- `service/` runs on the TV's old Node and `ui/` and `modules/screentime/src/` on its old Chromium: ES5 syntax and APIs only. The service is bundled with ncc and transpiled with Babel, Screen Time is plain concatenated files, and both builds fail if the result does not parse as ES5.
+- `service/` runs on the TV's old Node and `ui/` and `modules/` on its old Chromium: ES5 syntax and APIs only. The service is bundled with ncc and transpiled with Babel, Screen Time is plain concatenated files, and both builds fail if the result does not parse as ES5.
 - The SDB client, the downloader and the build tools come from [tizen-toolbox](https://github.com/alfrededison/tizen-toolbox#shared-packages) as `.tgz` files attached to its `packages-v*` releases; `package.json` names them by address. To move to a newer release, change the tag in the three addresses and run `npm install`.
 - Signing uses `certs/author.p12`, `certs/distributor.p12` and `certs/password.txt` (git-ignored), the same files as tizen-toolbox: copy that folder here, or run `npm run cert -- import`. Without them the build is unsigned, which is what the Installer wants anyway.
 - `TBOX_SDB_PORT`, `TBOX_DEVAPI_URL`, `TBOX_USERSCRIPT_DIR`, `TBOX_NPM_REGISTRY` and `TBOX_GITHUB_API` point the service at fakes (see `test/`).

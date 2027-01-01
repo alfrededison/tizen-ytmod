@@ -1,13 +1,13 @@
-/* Screen Time drawing: notices in the corner and one full-screen overlay
- * (a menu or the PIN pad). No innerHTML, no <style> element and no style
+/* The built-in modules' drawing: notices in the corner and one full-screen
+ * overlay (a menu or the PIN pad). No innerHTML, no <style> element and no style
  * attribute (only the CSSOM), so it works under YouTube's Trusted Types / CSP;
  * sizes are in vh so 720p TVs scale.
  *
  * What a child is meant to read is drawn with the "buddy": an alarm clock
- * with a face, whose rim is the time left. It is SVG shapes only, since a TV
- * may have no emoji font. Movement uses element.animate() where there is one
- * (there are no @keyframes without a <style>); without it everything is
- * still there, just still.
+ * with a face, whose rim is the time left (a module can bring its own figure).
+ * It is SVG shapes only, since a TV may have no emoji font. Movement uses
+ * element.animate() where there is one (there are no @keyframes without a
+ * <style>); without it everything is still there, just still.
  */
 (function (ST) {
     'use strict';
@@ -88,7 +88,54 @@
         return null;
     }
 
-    function create(doc) {
+    // A figure: what the buddy is, besides its face. svg(tag, attrs) makes an
+    // element; `parts` are drawn in order into the box -8 -12 116 120, `face`, one of
+    // them, gets the mood; tone() and left() are called when those change.
+    function alarmClock(svg) {
+        // Feet, the knob on top and the two bells take the tone's colour.
+        var toned = [
+            svg('path', { d: 'M31 90 L23 103 M69 90 L77 103 M50 -6 V4', fill: 'none', 'stroke-width': 7, 'stroke-linecap': 'round' }),
+            svg('circle', { cx: 19, cy: 10, r: 11.5 }),
+            svg('circle', { cx: 81, cy: 10, r: 11.5 })
+        ];
+        var body = svg('circle', { cx: 50, cy: 50, r: 47.5, fill: '#fff' });
+        var track = svg('circle', { cx: 50, cy: 50, r: 43, fill: 'none', 'stroke-width': 8 });
+        var rim = svg('circle', {
+            cx: 50, cy: 50, r: 43, fill: 'none', 'stroke-width': 8, 'stroke-linecap': 'round',
+            'stroke-dasharray': RIM.toFixed(2), transform: 'rotate(-90 50 50)'
+        });
+        // One step a second, drawn as one steady movement.
+        rim.style.cssText = 'transition:stroke-dashoffset 1s linear,stroke .4s';
+        var face = svg('g', {});
+        return {
+            parts: toned.concat([
+                body, track, rim,
+                svg('circle', { cx: 50, cy: 50, r: 34.5, fill: '#ffd94d' }),
+                svg('circle', { cx: 28, cy: 59, r: 5.5, fill: '#ff8fa3', opacity: .7 }),
+                svg('circle', { cx: 72, cy: 59, r: 5.5, fill: '#ff8fa3', opacity: .7 }),
+                face
+            ]),
+            face: face,
+            tone: function (color, pale) {
+                toned[0].setAttribute('stroke', color);
+                toned[1].setAttribute('fill', color);
+                toned[2].setAttribute('fill', color);
+                rim.style.stroke = color;
+                track.setAttribute('stroke', pale);
+            },
+            left: function (frac) {
+                // A rim with nothing left is hidden: its round end would still show as a dot.
+                rim.style.strokeDashoffset = (RIM * (1 - frac)).toFixed(2);
+                rim.style.opacity = frac > 0 ? '1' : '0';
+            }
+        };
+    }
+
+    // opts: { id: of the element everything hangs on,
+    //         layer: how many layers below the topmost one (default 0),
+    //         noticeTop: where the notices start, in vh (default 4.4),
+    //         figure: the buddy's, see alarmClock (the default) }
+    function create(doc, opts) {
         var root = null;
         var notices = null;
         var counter = null;     // the countdown card that is up
@@ -109,12 +156,12 @@
             var parent = doc.body || doc.documentElement;
             if (!parent) return false;
             if (!root) {
-                root = el('div', 'position:fixed;left:0;top:0;width:0;height:0;z-index:2147483647;font-family:Roboto,Arial,sans-serif;text-align:left');
-                root.id = 'ytmod-screentime';
+                root = el('div', 'position:fixed;left:0;top:0;width:0;height:0;z-index:' + (2147483647 - (opts.layer || 0)) + ';font-family:Roboto,Arial,sans-serif;text-align:left');
+                root.id = opts.id;
                 // Top left: YouTube's own toasts (TizenTube uses them too) take
                 // the top right third of the screen, and YT Mod's start toast the
                 // bottom right. Kept to the left half so the two never touch.
-                notices = el('div', 'position:fixed;left:3.6vh;top:4.4vh;display:flex;flex-direction:column;align-items:flex-start;pointer-events:none');
+                notices = el('div', 'position:fixed;left:3.6vh;top:' + (opts.noticeTop || 4.4) + 'vh;display:flex;flex-direction:column;align-items:flex-start;pointer-events:none');
                 root.appendChild(notices);
             }
             if (root.parentNode !== parent) parent.appendChild(root);
@@ -167,56 +214,29 @@
         }
 
         // The buddy, `size` vh wide. set(tone, mood, frac): frac is the share
-        // of the rim still lit, 1 (all the time left) to 0.
+        // of the time left, 1 (all the time left) to 0.
         function drawBuddy(size) {
             var node = svg('svg', { viewBox: '-8 -12 116 120' });
             node.style.cssText = 'display:block;overflow:visible;width:' + size + 'vh;height:' + (size * 120 / 116).toFixed(2) + 'vh';
-            // Feet, the knob on top and the two bells take the tone's colour.
-            var toned = [
-                svg('path', { d: 'M31 90 L23 103 M69 90 L77 103 M50 -6 V4', fill: 'none', 'stroke-width': 7, 'stroke-linecap': 'round' }),
-                svg('circle', { cx: 19, cy: 10, r: 11.5 }),
-                svg('circle', { cx: 81, cy: 10, r: 11.5 })
-            ];
-            var body = svg('circle', { cx: 50, cy: 50, r: 47.5, fill: '#fff' });
-            var track = svg('circle', { cx: 50, cy: 50, r: 43, fill: 'none', 'stroke-width': 8 });
-            var rim = svg('circle', {
-                cx: 50, cy: 50, r: 43, fill: 'none', 'stroke-width': 8, 'stroke-linecap': 'round',
-                'stroke-dasharray': RIM.toFixed(2), transform: 'rotate(-90 50 50)'
-            });
-            // One step a second, drawn as one steady movement.
-            rim.style.cssText = 'transition:stroke-dashoffset 1s linear,stroke .4s';
-            var face = svg('g', {});
-            var parts = toned.concat([
-                body, track, rim,
-                svg('circle', { cx: 50, cy: 50, r: 34.5, fill: '#ffd94d' }),
-                svg('circle', { cx: 28, cy: 59, r: 5.5, fill: '#ff8fa3', opacity: .7 }),
-                svg('circle', { cx: 72, cy: 59, r: 5.5, fill: '#ff8fa3', opacity: .7 }),
-                face
-            ]);
-            for (var i = 0; i < parts.length; i++) node.appendChild(parts[i]);
+            var f = (opts.figure || alarmClock)(svg);
+            for (var i = 0; i < f.parts.length; i++) node.appendChild(f.parts[i]);
             var now = {};
 
             function set(tone, mood, frac) {
                 if (tone !== now.tone) {
                     var c = TONES[tone] || TONES.calm;
-                    toned[0].setAttribute('stroke', c[0]);
-                    toned[1].setAttribute('fill', c[0]);
-                    toned[2].setAttribute('fill', c[0]);
-                    rim.style.stroke = c[0];
-                    track.setAttribute('stroke', c[1]);
+                    f.tone(c[0], c[1]);
                     now.tone = tone;
                 }
                 if (mood !== now.mood) {
-                    while (face.firstChild) face.removeChild(face.firstChild);
+                    while (f.face.firstChild) f.face.removeChild(f.face.firstChild);
                     var shapes = MOODS[mood] || MOODS.happy;
-                    for (var k = 0; k < shapes.length; k++) face.appendChild(svg(shapes[k][0], shapes[k][1]));
+                    for (var k = 0; k < shapes.length; k++) f.face.appendChild(svg(shapes[k][0], shapes[k][1]));
                     now.mood = mood;
                 }
                 frac = Math.max(0, Math.min(1, frac));
                 if (frac !== now.frac) {
-                    // A rim with nothing left is hidden: its round end would still show as a dot.
-                    rim.style.strokeDashoffset = (RIM * (1 - frac)).toFixed(2);
-                    rim.style.opacity = frac > 0 ? '1' : '0';
+                    f.left(frac);
                     now.frac = frac;
                 }
             }
@@ -303,6 +323,22 @@
             }
         }
 
+        // Answers to choose from, side by side. mark: 'right' | 'wrong' | ''.
+        function drawTiles(card, d) {
+            var line = el('div', 'display:flex;margin-top:3.4vh');
+            for (var i = 0; i < d.tiles.length; i++) {
+                var mark = d.tiles[i].mark;
+                var focused = i === d.tileFocus;
+                var background = mark === 'right' ? '#12805f' : mark === 'wrong' ? '#b8352e' : focused ? '#2b7bb9' : 'rgba(255,255,255,.1)';
+                var tile = el('div', 'flex:1;box-sizing:border-box;padding:2.2vh 0;text-align:center;font-size:6vh;font-weight:bold;line-height:1.2;color:#fff;' +
+                    'border-radius:2vh;border:.5vh solid ' + (focused ? '#8cc4f0' : 'transparent') + ';background:' + background +
+                    (i ? ';margin-left:2vh' : ''), d.tiles[i].label);
+                tile.className = 'ytmod-st-tile' + (focused ? ' ytmod-st-focus' : '') + (mark ? ' ytmod-st-' + mark : '');
+                line.appendChild(tile);
+            }
+            card.appendChild(line);
+        }
+
         function drawMenu(card, d) {
             var list = el('div', 'margin-top:3vh');
             for (var i = 0; i < d.items.length; i++) {
@@ -342,7 +378,8 @@
         }
 
         // d: { type: 'menu', title, sub, items: [{ label, value }], focus, hint,
-        //       hero: { tone, mood, frac, big } to head it with the buddy }
+        //       hero: { tone, mood, frac, big } to head it with the buddy,
+        //       tiles: [{ label, mark }], tileFocus: a line of answers above the items }
         //  | { type: 'pin', title, message, count, focus, hint }
         //  | null to remove the overlay
         function show(d) {
@@ -387,6 +424,7 @@
                 sub.className = 'ytmod-st-sub';
                 head.appendChild(sub);
             }
+            if (d.tiles) drawTiles(card, d);
             if (d.type === 'pin') drawPin(card, d); else drawMenu(card, d);
             if (d.hint) card.appendChild(el('div', 'font-size:2.4vh;color:#8a8a8a;margin-top:3vh;' + (d.type === 'pin' ? 'text-align:center' : ''), d.hint));
             next.appendChild(card);

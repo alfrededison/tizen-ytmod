@@ -1,4 +1,4 @@
-/* Screen Time's contact points with YouTube TV: the <video> element, leaving
+/* The built-in modules' contact points with YouTube TV: the <video> element, leaving
  * the app, and an entry in YouTube's own Settings page.
  *
  * The Settings entry copies what TizenTube does (JSON.parse is wrapped to add
@@ -9,10 +9,13 @@
 (function (ST) {
     'use strict';
 
-    var CATEGORY_ID = 'ytmod_screentime_category';
+    var CATEGORY_RE = /^ytmod_\w+_category$/;
+
+    function categoryOf(id) { return 'ytmod_' + id + '_category'; }
+
     // Not `customAction`: TizenTube's resolveCommand wrapper claims every
     // customAction, known or not, so ours would never be reached.
-    var COMMAND_KEY = 'ytmodScreenTime';
+    function commandOf(id) { return 'ytmod_' + id + '_open'; }
 
     function findVideo(doc) {
         var list = doc.getElementsByTagName('video');
@@ -66,9 +69,9 @@
 
     function text(value) { return { runs: [{ text: value }] }; }
 
-    function buildCategory(labels) {
+    function buildCategory(id, labels) {
         var endpoint = {};
-        endpoint[COMMAND_KEY] = { action: 'OPEN' };
+        endpoint[commandOf(id)] = { action: 'OPEN' };
         return {
             settingCategoryCollectionRenderer: {
                 items: [{
@@ -78,13 +81,13 @@
                         summary: text(labels.summary),
                         trackingParams: 'null',
                         actionLabel: text(labels.title),
-                        itemId: 'ytmod_screentime_open',
+                        itemId: commandOf(id),
                         thumbnail: { thumbnails: [{ url: 'https://www.gstatic.com/ytlr/img/parent_code.png' }] }
                     }
                 }],
                 // No category title: it would only repeat the entry's own name
                 // as a heading above it.
-                categoryId: CATEGORY_ID,
+                categoryId: categoryOf(id),
                 focused: false,
                 trackingParams: 'null'
             }
@@ -95,35 +98,38 @@
         return item && item.settingCategoryCollectionRenderer ? item.settingCategoryCollectionRenderer.categoryId : null;
     }
 
-    // Adds the entry to a parsed settings response; anything else is left alone.
-    function addToSettings(parsed, labels) {
+    // Adds the entry to a parsed settings response, after TizenTube's and those
+    // of other modules; anything else is left alone.
+    function addToSettings(parsed, id, labels) {
         if (!parsed || typeof parsed !== 'object' || !parsed.title || !parsed.title.runs) return false;
         var items = parsed.items;
         if (!Array.isArray(items)) return false;
         var isSettings = false;
         var after = -1;
         for (var i = 0; i < items.length; i++) {
-            var id = categoryId(items[i]);
-            if (id === null) continue;
+            var category = categoryId(items[i]);
+            if (category === null) continue;
             isSettings = true;
-            if (id === CATEGORY_ID) return false;
-            if (id === 'tizentube_category') after = i;
+            if (category === categoryOf(id)) return false;
+            if (category === 'tizentube_category' || CATEGORY_RE.test(category)) after = i;
         }
         if (!isSettings) return false;
-        items.splice(after + 1, 0, buildCategory(labels));
+        items.splice(after + 1, 0, buildCategory(id, labels));
         return true;
     }
 
     // win: the window (or a stand-in with JSON and _yttv, in tests).
-    // opts: { labels: function () -> { title, summary }, onOpen: function () }
+    // opts: { id: the module's, labels: function () -> { title, summary }, onOpen: function () }
     function installSettingsEntry(win, opts) {
         var result = { parse: false, commands: 0 };
+        var command = commandOf(opts.id);
+        var patched = '__' + command;
 
         try {
             var original = win.JSON.parse;
             var wrapped = function () {
                 var parsed = original.apply(this, arguments);
-                try { addToSettings(parsed, opts.labels()); } catch (e) { /* leave the response as it was */ }
+                try { addToSettings(parsed, opts.id, opts.labels()); } catch (e) { /* leave the response as it was */ }
                 return parsed;
             };
             win.JSON.parse = wrapped;
@@ -143,8 +149,8 @@
                         entry.JSON.parse = win.JSON.parse;
                     }
                     var inst = entry.instance;
-                    if (inst && typeof inst.resolveCommand === 'function' && !inst.__ytmodScreenTime) {
-                        inst.__ytmodScreenTime = true;
+                    if (inst && typeof inst.resolveCommand === 'function' && !inst[patched]) {
+                        inst[patched] = true;
                         inst.resolveCommand = wrapResolve(inst.resolveCommand);
                         result.commands++;
                     }
@@ -153,8 +159,8 @@
         }
 
         function wrapResolve(previous) {
-            return function (command) {
-                if (command && command[COMMAND_KEY]) {
+            return function (cmd) {
+                if (cmd && cmd[command]) {
                     try { opts.onOpen(); } catch (e) { /* the UI reports its own errors */ }
                     return true;
                 }
@@ -174,7 +180,7 @@
         exitApp: exitApp,
         addToSettings: addToSettings,
         installSettingsEntry: installSettingsEntry,
-        CATEGORY_ID: CATEGORY_ID,
-        COMMAND_KEY: COMMAND_KEY
+        categoryOf: categoryOf,
+        commandOf: commandOf
     };
 })(typeof __ST !== 'undefined' ? __ST : module.exports);

@@ -117,7 +117,7 @@ async function runWith(t, scriptCode, opts = {}) {
     fs.writeFileSync(path.join(bundledDir, 'meta.json'), JSON.stringify({ version: 'test' }));
     const modState = createModState(null);
     if (opts.screenTime) {
-        const built = buildModule(path.join(__dirname, '..'));
+        const built = buildModule(path.join(__dirname, '..'), 'screentime');
         fs.writeFileSync(path.join(bundledDir, 'screentime.js'), built.code);
         fs.writeFileSync(path.join(bundledDir, 'screentime.meta.json'), JSON.stringify({ version: built.version }));
         modState.save(JSON.stringify(opts.screenTime.state));
