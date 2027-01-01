@@ -7,7 +7,7 @@
 var path = require('path');
 var tv = require('./lib/tv');
 var storeLib = require('./lib/store');
-var createModStates = require('./lib/modstate').createModStates;
+var modstate = require('./lib/modstate');
 var createInjector = require('./lib/injector').createInjector;
 var createServer = require('./lib/server').createServer;
 
@@ -30,9 +30,10 @@ function moduleClock() {
 function start() {
     if (instance) return;
     var store = storeLib.createStore(storeLib.findDataDir(tv.packageId()));
-    var modStates = createModStates(store.dataDir);
-    var injector = createInjector({ tv: tv, store: store, modStates: modStates, bundledDir: bundledDir(), moduleClock: moduleClock() });
-    instance = createServer({ port: PORT, injector: injector, store: store, modStates: modStates, tv: tv, bundledDir: bundledDir() });
+    var modStates = modstate.createModStates(store.dataDir);
+    var parentPin = modstate.createParentPin(modStates, store.dataDir);
+    var injector = createInjector({ tv: tv, store: store, modStates: modStates, parentPin: parentPin, bundledDir: bundledDir(), moduleClock: moduleClock() });
+    instance = createServer({ port: PORT, injector: injector, store: store, parentPin: parentPin, tv: tv, bundledDir: bundledDir() });
     instance.listen('127.0.0.1');
     injector.log(store.dataDir ? 'Settings folder: ' + store.dataDir : 'No writable data folder; settings will not persist');
 }

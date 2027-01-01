@@ -4,7 +4,7 @@
  * tick() is called about once a second and answers with the mode the UI must
  * show:
  *
- *   off   no PIN yet: nothing is asked
+ *   off   not allowed to do anything yet: nothing is asked
  *   ok    watching; dueInSec is null when no question is coming
  *   quiz  a question is up until it is answered right (or a parent skips it)
  *
@@ -110,9 +110,6 @@
             v: 1,
             savedAt: 0,
             config: { every: 0, level: 2 },
-            pin: null,          // { scheme: 1, salt, hash }, the same as Screen Time's
-            pinFails: 0,
-            pinLockedUntil: 0,
             sinceSec: 0,        // viewing time since the last question
             due: false,
             wrongs: 0,          // wrong answers in a row
@@ -122,7 +119,6 @@
         var c = x.config || {};
         s.config.every = oneOf(EVERY, c.every, s.config.every);
         s.config.level = oneOf(LEVEL, c.level, s.config.level);
-        base.readPin(s, x);
         s.savedAt = num(x.savedAt);
         s.sinceSec = num(x.sinceSec);
         s.due = x.due === true && s.config.every > 0;
@@ -153,12 +149,12 @@
             touch(now);
         }
 
-        // env: { visible: boolean, held: true while something else has the
+        // env: { on: false while there is no parent PIN, visible: boolean, held: true while something else has the
         //        screen, and no question may come up }
         function tick(now, env) {
             var gap = lastTick ? Math.max(0, Math.min(now - lastTick, MAX_GAP_MS)) / 1000 : 0;
             lastTick = now;
-            if (!s.pin) return { mode: 'off', dueInSec: null };
+            if (env.on === false) return { mode: 'off', dueInSec: null };
             if (!s.config.every) return { mode: 'ok', dueInSec: null };
             if (!s.due) {
                 if (env.held) return { mode: 'ok', dueInSec: null };
@@ -212,8 +208,6 @@
             else touch(now);
         }
 
-        var pins = base.pins(s, touch);
-
         return {
             tick: tick,
             question: question,
@@ -225,10 +219,6 @@
             leftSec: function () { return s.config.every ? Math.max(0, s.config.every * 60 - s.sinceSec) : null; },
             skip: startOver,
             setConfig: setConfig,
-            setPin: pins.set,
-            adoptPin: pins.adopt,
-            checkPin: pins.check,
-            hasPin: pins.has,
             config: function () { return s.config; },
             hintShown: function (now) { s.hints++; touch(now); },
             hints: function () { return s.hints; },

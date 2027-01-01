@@ -48,7 +48,7 @@ TizenTube's own settings live inside YouTube as before (its menu in the YouTube 
 - **Math Tube** is built in as well, with the same choices. It asks nothing until a parent sets it up.
 - **Add a module…** takes the https address of a `.js` file (see [Custom modules](#custom-modules)).
 
-Once Screen Time or Math Tube has a parent PIN, this screen asks for it: otherwise switching the module off would be the way around it.
+**Parent PIN** is the last row: one 4-digit PIN for this screen and for the settings of both modules. It can be set and changed here, or inside YouTube in the list behind the YELLOW button (not while Screen Time's lock or break is on screen, nor on a question with Screen Time switched off: there, YELLOW opens that module's own settings). Once there is one, this screen asks for it: otherwise switching a module off would be the way around it. Until then, neither module limits or asks anything.
 
 | Modules | Screen Time version |
 | --- | --- |
@@ -58,11 +58,13 @@ Once Screen Time or Math Tube has a parent PIN, this screen asks for it: otherwi
 
 ### Screen Time
 
-Limits how long YouTube can be watched. Everything is set up **inside YouTube**: press the **YELLOW** button (with Math Tube on as well, it lists both: choose *Screen Time*), or open YouTube's *Settings* and choose *Screen Time*. The first time, it asks you to choose a 4-digit parent PIN; until then nothing is limited.
+Limits how long YouTube can be watched. Everything is set up **inside YouTube**: press the **YELLOW** button and choose *Screen Time* from the list, or open YouTube's *Settings* and choose *Screen Time*. It asks for the parent PIN, or to choose one if there is none yet; until then nothing is limited.
 
-| The first time | Settings | Starting a session |
-| --- | --- | --- |
-| ![Choose a 4-digit parent PIN](docs/screenshots/choose-pin.png) | ![Screen Time settings: daily limit, viewing session, let the current video finish, eye breaks, add 15 minutes, change PIN](docs/screenshots/settings.png) | ![Session length: 15, 30, 45 or 60 minutes, or no limit this time](docs/screenshots/session-length.png) |
+| YELLOW | Choosing the PIN |
+| --- | --- |
+| ![The list behind the YELLOW button: Screen Time, Math Tube, and Parent PIN](docs/screenshots/yellow-list.png) | ![Choose a 4-digit parent PIN](docs/screenshots/choose-pin.png) |
+| **Settings** | **Starting a session** |
+| ![Screen Time settings: daily limit, viewing session, let the current video finish, eye breaks, add 15 minutes](docs/screenshots/settings.png) | ![Session length: 15, 30, 45 or 60 minutes, or no limit this time](docs/screenshots/session-length.png) |
 
 | Setting | What it does |
 | --- | --- |
@@ -71,7 +73,6 @@ Limits how long YouTube can be watched. Everything is set up **inside YouTube**:
 | Let the current video finish | When the time is up while a video plays, that video may finish (up to 3/5/10 minutes); the next one does not start. |
 | Eye break after / Break length | After 20/30/45 minutes of viewing in a row, a 5 or 10 minute break with a countdown; it ends by itself and the video goes on. |
 | Add 15 minutes to today | Raises today's daily limit. Not shown while there is a session, which does not look at that limit. |
-| Change PIN | |
 
 What a child sees is drawn with a little alarm clock with a face, whose rim is the time left. A card at the top left of the screen (YouTube's and TizenTube's own toasts are at the top right) says so 5 minutes before the time is up, then counts the last minute down, the last ten seconds as numbers to count along with. The last minute before an eye break is counted down the same way; whichever comes first is shown. While the current video may finish, the card stays and counts what is left of that. The clock is awake, startled, drowsy or asleep as the time goes, and sleeps on the lock screen; on the break screen it rests its eyes next to the countdown.
 
@@ -85,9 +86,9 @@ What a child sees is drawn with a little alarm clock with a face, whose rim is t
 | --- | --- |
 | ![Lock screen: Time's up! with the clock asleep, and more time behind the parent PIN](docs/screenshots/locked.jpg) | ![Eye break screen with a large countdown, 4:34](docs/screenshots/eye-break.jpg) |
 
-<sub>All screenshots here were taken in desktop Chrome (YT Mod 0.3.0, Screen Time 0.3.1); behind Screen Time is a drawn stand-in for a video.</sub>
+<sub>All screenshots here were taken in desktop Chrome (YT Mod 0.3.0, Screen Time 0.3.1 and 0.4.0); behind Screen Time is a drawn stand-in for a video.</sub>
 
-The lock screen stops the video, takes every key and offers **+5 / +15 minutes** and a new session (parent PIN), the settings, and leaving YouTube. Five wrong PINs lock the pad for a minute; the count is saved, so restarting YouTube or the TV gives no new tries.
+The lock screen stops the video, takes every key and offers **+5 / +15 minutes** and a new session (parent PIN), the settings, and leaving YouTube. Five wrong PINs lock the pad for a minute; all PIN pads, the launcher's too, share one count, and it is saved, so neither switching between them nor restarting YouTube or the TV gives new tries.
 
 When a parent unlocks, the video goes on. When a lock lifts by itself (the limit was used up and a new day begins), the video stays paused until someone plays it.
 
@@ -108,13 +109,12 @@ Stops YouTube every few minutes with a multiple-choice sum. The right answer sta
 | --- | --- | --- |
 | ![Math time! A sum with four answers to choose from](docs/screenshots/math-question.png) | ![Not quite! The right answer is marked, another sum is coming](docs/screenshots/math-wrong.png) | ![Math Tube settings: how often a question comes, and how hard](docs/screenshots/math-settings.png) |
 
-Set it up inside YouTube: press the **YELLOW** button and choose *Math Tube* from the list, or open YouTube's *Settings* and choose *Math Tube*. With Screen Time switched off there is no list: YELLOW opens Math Tube's settings. (Screen Time 0.3.1 and older, if you picked one of those from GitHub, know no list and open their own.)
+Set it up inside YouTube, with the same parent PIN: press the **YELLOW** button and choose *Math Tube* from the list, or open YouTube's *Settings* and choose *Math Tube*. (Screen Time 0.3.1 and older, if you picked one of those from GitHub, know no list and open their own settings. They also keep a PIN of their own, and ask for a first one if they have none: the parent PIN, set or changed in the launcher or in the list, does not reach them. Once there is a parent PIN, one changed in such an old version counts only there, and going back to a newer version brings the parent PIN back. So with an old version, set its PIN as well.)
 
 | Setting | What it does |
 | --- | --- |
 | A question after every | 5/10/15/20/30/45 minutes of YouTube on screen (browsing included), counted from the last right answer. *Off* until you choose. The last minute is counted down in a card at the top left. |
 | Difficulty | 1: + − up to 10 · 2: up to 20 · 3: up to 100 · 4: up to 100, and the times tables (× ÷) · 5: + − up to 1000, × ÷ two-digit numbers by one digit. |
-| Change PIN | Only without Screen Time: otherwise Screen Time's PIN is the one for both. |
 
 Next to Screen Time: no question comes up during an eye break, on the lock screen or while the last video may finish. Time spent on a question counts as viewing time for Screen Time's limits.
 

@@ -5,21 +5,17 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
-const crypto = require('crypto');
 const { core } = require('../modules/screentime/src/core.js');
-const modstate = require('../service/lib/modstate');
 
 const MIN = 60000;
 // 10:00 local time, far from midnight.
 const T0 = new Date(2026, 11, 15, 10, 0, 0).getTime();
-const SALT = 'abcdef0123456789';
 const WATCHING = { visible: true, video: null };
 
 const restart = (m, launchId = 'L2') => core.create({ state: JSON.parse(JSON.stringify(m.state())), launchId });
 
 function make(config, { state, launchId = 'L1' } = {}) {
     const m = core.create({ state, launchId });
-    if (!m.hasPin()) m.setPin('1234', T0, SALT);
     if (config) m.setConfig(config, T0);
     return m;
 }
@@ -38,18 +34,10 @@ function run(m, start, seconds, env = WATCHING) {
 
 const playing = (id, leftSec) => ({ visible: true, video: { id, playing: true, ended: false, leftSec } });
 
-test('sha256 and the PIN hash match Node crypto and the service', () => {
-    for (const s of ['', 'abc', 'a'.repeat(55), 'a'.repeat(56), 'a'.repeat(64), 'x'.repeat(300)]) {
-        assert.strictEqual(core.sha256(s), crypto.createHash('sha256').update(s).digest('hex'), `length ${s.length}`);
-    }
-    assert.strictEqual(core.hashPin('1234', SALT), modstate.hashPin('1234', SALT));
-    assert.notStrictEqual(core.hashPin('1234', SALT), core.hashPin('1235', SALT));
-});
-
 test('without a PIN nothing is limited or counted', () => {
     const m = core.create({ launchId: 'L1' });
     m.setConfig({ daily: 30 }, T0);
-    const { view } = run(m, T0, 3600);
+    const { view } = run(m, T0, 3600, Object.assign({ on: false }, WATCHING));
     assert.strictEqual(view.mode, 'off');
     assert.strictEqual(m.usedMinutes(), 0);
 });
@@ -308,39 +296,6 @@ test('time away as long as a break counts as the break', () => {
     assert.ok(m.state().sinceBreakSec < 11 * 60);
 });
 
-test('PIN: five wrong tries lock the pad for a minute', () => {
-    const m = make();
-    assert.deepStrictEqual(m.checkPin('1234', T0), { ok: true });
-    for (let left = 4; left >= 1; left--) assert.deepStrictEqual(m.checkPin('0000', T0), { ok: false, triesLeft: left });
-    assert.deepStrictEqual(m.checkPin('0000', T0), { ok: false, lockedSec: 60 });
-    assert.deepStrictEqual(m.checkPin('1234', T0 + 30000), { ok: false, lockedSec: 30 }, 'the right PIN waits too');
-    assert.deepStrictEqual(m.checkPin('1234', T0 + 60000), { ok: true });
-    // A right PIN in between resets the count.
-    m.checkPin('0000', T0 + 61000);
-    m.checkPin('1234', T0 + 62000);
-    assert.deepStrictEqual(m.checkPin('0000', T0 + 63000), { ok: false, triesLeft: 4 });
-});
-
-test('PIN: wrong tries and the lockout are part of the saved state, so a restart gives no new tries', () => {
-    let m = make();
-    for (let left = 4; left >= 2; left--) m.checkPin('0000', T0);
-    m = restart(m);
-    assert.deepStrictEqual(m.checkPin('0000', T0), { ok: false, triesLeft: 1 });
-    assert.ok(m.takeEvent(), 'a wrong try asks to be saved');
-    assert.deepStrictEqual(m.checkPin('0000', T0), { ok: false, lockedSec: 60 });
-    m = restart(m);
-    assert.deepStrictEqual(m.checkPin('1234', T0 + 30000), { ok: false, lockedSec: 30 });
-    // Setting the clock back does not stretch the wait beyond a minute...
-    assert.deepStrictEqual(m.checkPin('1234', T0 - 24 * 60 * MIN), { ok: false, lockedSec: 60 });
-    // ...and the right PIN afterwards clears the count.
-    assert.deepStrictEqual(m.checkPin('1234', T0 - 24 * 60 * MIN + 60000), { ok: true });
-    assert.deepStrictEqual([m.state().pinFails, m.state().pinLockedUntil], [0, 0]);
-    // A new PIN starts clean too.
-    m.checkPin('0000', T0);
-    m.setPin('9999', T0, SALT);
-    assert.strictEqual(m.state().pinFails, 0);
-});
-
 test('setting the clock back keeps today\'s usage; only a date reached going forward starts a new day', () => {
     const DAY = 24 * 60 * MIN;
     const m = make({ daily: 30, breakEvery: 20, breakLen: 5 });
@@ -369,10 +324,9 @@ test('setting the clock back keeps today\'s usage; only a date reached going for
 });
 
 test('state: bad data falls back to defaults, the newer copy wins, JSON round trip keeps everything', () => {
-    for (const bad of [null, 'x', 42, [], { config: 'no', pin: { scheme: 2 }, usedSec: -5, session: 'x' }]) {
+    for (const bad of [null, 'x', 42, [], { config: 'no', usedSec: -5, session: 'x' }]) {
         const s = core.sanitize(bad);
         assert.deepStrictEqual(s.config, { daily: 0, grace: 5, breakEvery: 0, breakLen: 5 });
-        assert.strictEqual(s.pin, null);
         assert.strictEqual(s.usedSec, 0);
         assert.strictEqual(s.session, null);
     }

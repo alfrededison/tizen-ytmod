@@ -7,8 +7,7 @@
  *
  * Next to Screen Time: that one is injected first and drawn one layer above,
  * so its screens cover ours and get the keys; no question comes up while it
- * has the screen, or while it lets the last video finish. Its parent PIN is
- * ours too.
+ * has the screen, or while it lets the last video finish.
  */
 (function (MT) {
     'use strict';
@@ -17,7 +16,6 @@
     var SAVE_EVERY_TICKS = 30;
     // The other built-in module, modules/screentime.
     var SCREEN_TIME = '__ytmodScreenTime';
-    var SCREEN_TIME_STORAGE = 'ytmod.screentime.v1';
 
     function start(win) {
         if (win.__ytmodMathTube) return;
@@ -32,11 +30,11 @@
             host: host,
             storageKey: STORAGE_KEY,
             strings: MT.strings,
+            needsPin: true,
             // Below Screen Time's card, which may be up at the same time.
             ui: { id: 'ytmod-mathtube', layer: 1, noticeTop: 14.5, figure: MT.calculator },
             step: step,
-            settingsScreen: settingsScreen,
-            syncPin: syncPin
+            settingsScreen: settingsScreen
         });
         var t = shell.t;
         var now = shell.now;
@@ -57,11 +55,6 @@
             try { return win[SCREEN_TIME].view().mode; } catch (e) { return null; }
         }
 
-        function screenTimePin() { return MT.shell.pinOf(win, SCREEN_TIME, SCREEN_TIME_STORAGE); }
-
-        // Screen Time's PIN counts here as well, also after it was changed there.
-        function syncPin() { model.adoptPin(screenTimePin(), now()); }
-
         // ---- screens ------------------------------------------------------------
 
         function settingsScreen() {
@@ -77,13 +70,10 @@
                 hint: t('settingsHint'),
                 back: shell.pop,
                 items: function () {
-                    var list = [
+                    return [
                         shell.option('optEvery', 'every', core.EVERY, function (n) { return t('min', { n: n }); }),
                         shell.option('optLevel', 'level', core.LEVEL, function (n) { return t('level' + n); })
                     ];
-                    // Screen Time's PIN is changed there.
-                    if (!screenTimePin()) list.push({ label: t('changePin'), run: function () { shell.choosePin(function () { }); } });
-                    return list;
                 }
             }));
         }
@@ -162,6 +152,7 @@
             var other = screenTimeMode();
             var held = other === 'locked' || other === 'break' || other === 'grace';
             view = model.tick(now(), {
+                on: shell.ready(),
                 visible: doc.visibilityState !== 'hidden',
                 held: held
             });
@@ -206,12 +197,12 @@
         };
 
         shell.save();
-        shell.guarded(step)();
-        win.setInterval(shell.guarded(step), Math.max(16, Math.round(1000 / shell.scale)));
+        shell.step();
+        win.setInterval(shell.step, Math.max(16, Math.round(1000 / shell.scale)));
         win.setInterval(shell.guarded(enforce), 500);
         win.setTimeout(shell.guarded(function () {
             // With Screen Time there, its own hint says what to press.
-            if (win[SCREEN_TIME] || model.hasPin() || model.hints() >= 3) return;
+            if (win[SCREEN_TIME] || shell.ready() || model.hints() >= 3) return;
             model.hintShown(now());
             shell.save();
             shell.ui.toast(t('hintSetup'), 9000);

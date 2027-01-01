@@ -12,10 +12,11 @@ const { spawn } = require('child_process');
 const { startFakeSdbd } = require('@tizen-toolbox/sdb-core/fake-sdbd');
 const storeLib = require('../../service/lib/store');
 const cdp = require('../../service/lib/cdp');
-const { createModStates } = require('../../service/lib/modstate');
+const { createModStates, createParentPin } = require('../../service/lib/modstate');
 const { createInjector } = require('../../service/lib/injector');
 const { buildModule } = require('../../scripts/lib/build-module');
 const { core: screenTimeCore } = require('../../modules/screentime/src/core.js');
+const { base } = require('../../modules/shared/base.js');
 
 const CANDIDATES = [
     process.env.CHROMIUM_PATH,
@@ -30,14 +31,15 @@ const CHROME = CANDIDATES.find((p) => fs.existsSync(p));
 // with that port once Chrome prints "DevTools listening on ws://...". Resolves
 // null (with Chrome's output) if it can't start, so the test is skipped
 // instead of failing on a CI runner where Chrome won't launch.
-function launchChrome(t) {
+// url: the page to start with.
+function launchChrome(t, url = 'about:blank') {
     const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'chrome-'));
     const chrome = spawn(CHROME, [
         '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage',
         '--no-first-run', '--no-default-browser-check', '--disable-extensions',
         '--lang=en-US', '--autoplay-policy=no-user-gesture-required',
         '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0',
-        `--user-data-dir=${profile}`, 'about:blank'
+        `--user-data-dir=${profile}`, url
     ], { stdio: ['ignore', 'ignore', 'pipe'], detached: true });
     // Chrome's helper processes inherit the stderr pipe. Killing only the
     // browser can leave one of them holding it for minutes, and this process
@@ -94,7 +96,9 @@ function startDevApi() {
 // opts.html: the page to serve instead of the slow one.
 // opts.modules: { <id>: saved state or null } injects the real builds of those
 // built-in modules with that state; opts.clock: { scale, base } runs them fast.
-// Resolves { inj, port, modStates }, or null when Chrome could not start.
+// opts.syncMs: how often the states are fetched, 100 ms unless given.
+// opts.prepare({ modStates, parentPin }) runs before the injector starts.
+// Resolves { inj, port, modStates, parentPin }, or null when Chrome could not start.
 async function runWith(t, scriptCode, opts = {}) {
     const launched = await launchChrome(t);
     if (!launched.port) {
@@ -110,18 +114,21 @@ async function runWith(t, scriptCode, opts = {}) {
     fs.writeFileSync(path.join(bundledDir, 'tizentube.js'), scriptCode);
     fs.writeFileSync(path.join(bundledDir, 'meta.json'), JSON.stringify({ version: 'test' }));
     const modStates = createModStates(null);
+    const parentPin = createParentPin(modStates, null);
     for (const id of Object.keys(opts.modules || {})) {
         const built = buildModule(path.join(__dirname, '../..'), id);
         fs.writeFileSync(path.join(bundledDir, id + '.js'), built.code);
         fs.writeFileSync(path.join(bundledDir, id + '.meta.json'), JSON.stringify({ version: built.version }));
         if (opts.modules[id]) modStates[id].save(JSON.stringify(opts.modules[id]));
     }
+    if (opts.prepare) opts.prepare({ modStates, parentPin });
     const inj = createInjector({
         tv: { uiAppId: () => 'TboxYtMod1.YouTube', platformVersion: () => '6.5', waitUntilClosed: () => Promise.resolve(true), launch: () => Promise.resolve() },
         store: storeLib.createStore(null),
         modStates,
+        parentPin,
         moduleClock: opts.clock || null,
-        syncMs: 100,
+        syncMs: opts.syncMs || 100,
         bundledDir,
         sdb: { port: sdbd.port },
         devInfo: { url: devApi.url },
@@ -134,7 +141,7 @@ async function runWith(t, scriptCode, opts = {}) {
     await inj.launchDebug();
     const end = Date.now() + 15000;
     while (Date.now() < end && inj.state.phase !== 'running' && inj.state.phase !== 'error') await new Promise((r) => setTimeout(r, 50));
-    return { inj, port, modStates };
+    return { inj, port, modStates, parentPin };
 }
 
 // A second DevTools client on the same page, to look at it and press keys.
@@ -184,10 +191,10 @@ function noon() {
     return d.getTime();
 }
 
-// The parent PIN 1234, as it is saved.
-function savedPin() {
+// A parent PIN as it is saved.
+function savedPin(pin = '1234') {
     const salt = 'abcdef0123456789';
-    return { scheme: 1, salt, hash: screenTimeCore.hashPin('1234', salt) };
+    return { scheme: 1, salt, hash: base.hashPin(pin, salt) };
 }
 
 function screenTimeState(config, extra) {

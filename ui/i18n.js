@@ -39,6 +39,12 @@
             added: 'Added {name}.',
             pinHeading: 'Parent PIN',
             pinIntro: 'The modules are protected. Enter the parent PIN to change them.',
+            pinNew: 'Choose a 4-digit PIN. It protects this screen and the modules\' settings in YouTube.',
+            pinRepeat: 'Enter the PIN again',
+            pinMismatch: 'The two PINs differ. Try again.',
+            pinSaved: 'PIN saved.',
+            pinNone: 'not set',
+            pinChange: 'change',
             pinHint: '<b>▲▼◀▶</b> move · <b>OK</b> press · <b>BACK</b> cancel'
         },
         vi: {
@@ -74,6 +80,12 @@
             added: 'Đã thêm {name}.',
             pinHeading: 'PIN phụ huynh',
             pinIntro: 'Danh sách module đang được bảo vệ. Nhập PIN phụ huynh để thay đổi.',
+            pinNew: 'Đặt PIN gồm 4 số. PIN này bảo vệ màn hình này và cài đặt của các module trong YouTube.',
+            pinRepeat: 'Nhập lại PIN',
+            pinMismatch: 'Hai lần nhập không khớp. Thử lại.',
+            pinSaved: 'Đã lưu PIN.',
+            pinNone: 'chưa đặt',
+            pinChange: 'đổi',
             pinHint: '<b>▲▼◀▶</b> di chuyển · <b>OK</b> bấm · <b>BACK</b> hủy'
         }
     };

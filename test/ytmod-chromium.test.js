@@ -73,9 +73,9 @@ test('Screen Time: at the limit the video stops and keys stay with the lock scre
     // Unlocked: keys belong to the page again, except YELLOW.
     await page.key(KEY.A);
     assert.deepStrictEqual(await page.evaluate('window.pageKeys'), [65, -65]);
-    await page.key(KEY.YELLOW);
+    await page.key(KEY.YELLOW, KEY.ENTER);
     assert.strictEqual(await page.evaluate(TITLE), 'Parent PIN');
-    await page.key(KEY.ESC);
+    await page.key(KEY.ESC, KEY.ESC);
     assert.strictEqual(await page.evaluate('!!document.querySelector(".ytmod-st-overlay")'), false);
     assert.deepStrictEqual(await page.evaluate('window.pageKeys'), [65, -65]);
 
@@ -141,7 +141,7 @@ test('Screen Time: the five-minute card goes when a parent adds time, and by its
     if (!added) return;
     let page = await openPage(t, added.port);
     await page.until(FIVE);
-    await page.key(KEY.YELLOW, KEY.d(1), KEY.d(2), KEY.d(3), KEY.d(4), KEY.DOWN, KEY.DOWN, KEY.DOWN, KEY.DOWN, KEY.DOWN);
+    await page.key(KEY.YELLOW, KEY.ENTER, KEY.d(1), KEY.d(2), KEY.d(3), KEY.d(4), KEY.DOWN, KEY.DOWN, KEY.DOWN, KEY.DOWN, KEY.DOWN);
     assert.strictEqual(await page.evaluate(FOCUS), 'Add 15 minutes to today');
     await page.key(KEY.ENTER);
     assert.deepStrictEqual(await page.evaluate('[window.__ytmodScreenTime.view().remainingSec > 15 * 60, ' + CARD + ']'), [true, '']);
@@ -213,7 +213,7 @@ test('Screen Time: a session started from the settings runs past the daily limit
 
     // Nothing is asked at the start.
     await page.until(MODE + ' === "ok" && !document.querySelector(".ytmod-st-overlay") && !document.getElementById("v").paused');
-    await page.key(KEY.YELLOW, ...PIN, KEY.DOWN);
+    await page.key(KEY.YELLOW, KEY.ENTER, ...PIN, KEY.DOWN);
     assert.strictEqual(await page.evaluate(FOCUS), 'Viewing session…');
     await page.key(KEY.ENTER);
     assert.strictEqual(await page.evaluate(TITLE), 'Session length');

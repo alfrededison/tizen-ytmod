@@ -4,13 +4,13 @@
 // ignores requests from web pages (http/https Origin), so only the packaged
 // UI can drive it.
 //
-// The module routes (/api/modules*) also ask for the parent PIN once a built-in
-// module is on and has one: otherwise the launcher would be the way around it.
+// The module routes (/api/modules*) also ask for the parent PIN once there is
+// one: otherwise the launcher would be the way around it.
 
 var http = require('http');
 var scripts = require('./scripts');
 var modulesLib = require('./modules');
-var createModStates = require('./modstate').createModStates;
+var modstate = require('./modstate');
 
 var VERSION = '0.3.0';
 
@@ -25,7 +25,7 @@ function createServer(opts) {
     var injector = opts.injector;
     var store = opts.store;
     var tv = opts.tv;
-    var modStates = opts.modStates || createModStates(null);
+    var parentPin = opts.parentPin || modstate.createParentPin(modstate.createModStates(null));
     var port = opts.port === undefined ? 8094 : opts.port;
 
     function send(res, status, body) {
@@ -72,24 +72,13 @@ function createServer(opts) {
         return bundledVersions[id];
     }
 
-    // The state whose PIN protects the modules, or null. Screen Time's comes
-    // first, like in YouTube, where Math Tube takes it over.
-    function pinKeeper() {
-        var m = store.get().modules;
-        for (var i = 0; i < modulesLib.BUILT_IN.length; i++) {
-            var id = modulesLib.BUILT_IN[i].id;
-            if (m[id].source !== 'off' && modStates[id].hasPin()) return modStates[id];
-        }
-        return null;
-    }
-
     // What the launcher shows; never the PIN hash.
     function modulesView() {
         var m = store.get().modules;
         var view = {
             custom: m.custom.map(function (e) { return { id: e.id, url: e.url, name: modulesLib.displayName(e.url), enabled: e.enabled }; }),
             max: modulesLib.MAX_CUSTOM,
-            locked: !!pinKeeper()
+            locked: parentPin.has()
         };
         modulesLib.BUILT_IN.forEach(function (mod) {
             view[mod.id] = { source: m[mod.id].source, version: m[mod.id].version, bundled: bundledVersion(mod.id) };
@@ -98,9 +87,7 @@ function createServer(opts) {
     }
 
     function requirePin(body) {
-        var keeper = pinKeeper();
-        if (!keeper) return;
-        var r = keeper.verifyPin(body && body.pin);
+        var r = parentPin.verify(body && body.pin);
         if (!r.ok) throw fail(r.status, r.error, 'pin');
     }
 
@@ -213,6 +200,14 @@ function createServer(opts) {
             p = readJson(req).then(function (body) {
                 requirePin(body);
                 return { ok: true, modules: modulesView() };
+            });
+        } else if (req.method === 'POST' && urlPath === '/api/modules/pin') {
+            // { pin: the one until now, newPin }
+            p = readJson(req).then(function (body) {
+                requirePin(body);
+                if (!parentPin.set(body.newPin)) throw fail(400, 'A PIN has 4 digits');
+                injector.log('Parent PIN set');
+                return { modules: modulesView() };
             });
         } else if (req.method === 'POST' && urlPath === '/api/modules/add') {
             p = readJson(req).then(function (body) {

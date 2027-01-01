@@ -1,11 +1,11 @@
 /* Screen Time core: the rules, with no DOM and an injected clock.
  *
- * One state object (see defaults()) holds the parent's configuration, the PIN
- * hash, today's usage, the current session and the eye-break timer. tick() is
+ * One state object (see defaults()) holds the parent's configuration, today's
+ * usage, the current session and the eye-break timer. tick() is
  * called about once a second with what the page looks like and answers with
  * the mode the UI must show:
  *
- *   off     no PIN yet: nothing is limited
+ *   off     not allowed to do anything yet: nothing is limited
  *   ok      watching; remainingSec is null when nothing limits it, and
  *           breakInSec is null when no eye break is coming
  *   grace   time is up but the current video may finish
@@ -53,7 +53,6 @@
             v: 1,
             savedAt: 0,
             config: { daily: 0, grace: 5, breakEvery: 0, breakLen: 5 },
-            pin: null,          // { scheme: 1, salt, hash }
             day: '',            // local date the usage below belongs to
             seenAt: 0,          // the clock at the last tick, to notice it being set back
             usedSec: 0,
@@ -62,8 +61,6 @@
             sinceBreakSec: 0,
             lastActiveAt: 0,
             breakUntil: 0,
-            pinFails: 0,        // wrong PINs in a row; kept so a restart is not five new tries
-            pinLockedUntil: 0,
             hints: 0            // how often the "press YELLOW" hint was shown
         };
     }
@@ -76,7 +73,6 @@
         s.config.grace = oneOf(GRACE, c.grace, s.config.grace);
         s.config.breakEvery = oneOf(BREAK_EVERY, c.breakEvery, s.config.breakEvery);
         s.config.breakLen = oneOf(BREAK_LEN, c.breakLen, s.config.breakLen);
-        base.readPin(s, x);
         s.savedAt = num(x.savedAt);
         s.day = /^\d{4}-\d{2}-\d{2}$/.test(x.day) ? x.day : '';
         s.seenAt = num(x.seenAt);
@@ -171,14 +167,14 @@
             };
         }
 
-        // env: { visible: boolean, video: { id, playing, ended, leftSec } | null }
+        // env: { on: false while there is no parent PIN, visible: boolean, video: { id, playing, ended, leftSec } | null }
         function tick(now, env) {
             env = env || {};
             var view = baseView();
             var gap = rt.lastTick ? Math.max(0, Math.min(now - rt.lastTick, MAX_GAP_MS)) / 1000 : 0;
             rt.lastTick = now;
             rollDay(now);
-            if (!s.pin) return view;
+            if (env.on === false) return view;
 
             if (s.breakUntil) {
                 // Never longer than one break, whatever the clock did meanwhile.
@@ -340,8 +336,6 @@
             touch(now);
         }
 
-        var pins = base.pins(s, touch);
-
         return {
             tick: tick,
             startSession: startSession,
@@ -351,10 +345,6 @@
             pastDaily: pastDaily,
             skipBreak: skipBreak,
             setConfig: setConfig,
-            setPin: pins.set,
-            adoptPin: pins.adopt,
-            checkPin: pins.check,
-            hasPin: pins.has,
             config: function () { return s.config; },
             hasSession: function () { return !!s.session; },
             usedMinutes: function () { return Math.floor(s.usedSec / 60); },
@@ -372,8 +362,6 @@
         create: create,
         sanitize: sanitize,
         pickNewer: pickNewer,
-        hashPin: base.hashPin,
-        sha256: base.sha256,
         dayKey: dayKey,
         DAILY: DAILY,
         GRACE: GRACE,

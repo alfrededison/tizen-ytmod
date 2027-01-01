@@ -33,6 +33,8 @@ var STEPS = [
 
 var MAX_LOG = 150;
 var STATE_KEY = '__ytmodState';
+// What a built-in module writes to the console to have its state fetched at once.
+var SYNC_NOW = 'ytmod:sync';
 
 function toastSnippet(message, color) {
     return '(function(m,c){function show(){var d=document.createElement("div");d.textContent=m;' +
@@ -66,6 +68,7 @@ function createInjector(opts) {
     var modules = [];       // resolved modules that have code, in injection order
     var launchId = '';
     var syncTimers = {};    // module id -> interval
+    var fetchers = {};      // module id -> fetches its state
     var devInfo = null;
 
     function log(msg) {
@@ -241,6 +244,10 @@ function createInjector(opts) {
             var where = d && d.url ? ' (' + String(d.url).slice(0, 80) + ':' + ((d.lineNumber || 0) + 1) + ')' : '';
             log('Page error: ' + String(text).split('\n')[0].slice(0, 160) + where);
         });
+        c.on('Runtime.consoleAPICalled', function (p) {
+            if (client !== c || !p || !p.args || !p.args[0] || p.args[0].value !== SYNC_NOW) return;
+            for (var id in fetchers) fetchers[id]();
+        });
         c.on('Page.frameNavigated', function (p) {
             var f = p && p.frame;
             if (f && !f.parentId) log('Page: ' + String(f.url).slice(0, 120));
@@ -292,10 +299,12 @@ function createInjector(opts) {
     }
 
     // What a built-in module gets from us: its state as last saved here (it
-    // also keeps a copy in localStorage and uses the newer one) and an id that
+    // also keeps a copy in localStorage and uses the newer one), the parent PIN
+    // as last set in any module with the wrong tries so far, and an id that
     // changes on every launch, so a reload inside YouTube continues a session.
     function hostInfo(id) {
         var host = { api: 1, seed: modStates[id] ? modStates[id].get() : null, launchId: launchId };
+        if (opts.parentPin) host.pin = opts.parentPin.record();
         var clock = opts.moduleClock;
         if (clock) { host.clockScale = clock.scale; host.clockBase = clock.base; }
         return host;
@@ -326,25 +335,28 @@ function createInjector(opts) {
         });
     }
 
-    // Fetches a built-in module's state whenever it changed and stores it, so
-    // limits and usage outlive the page's own storage.
+    // Fetches a built-in module's state every few seconds if it changed, or when
+    // the module asks for it, and stores it, so limits and usage outlive the
+    // page's own storage.
     function startSync(c, contextId, builtIn) {
         clearInterval(syncTimers[builtIn.id]);
         var modState = modStates[builtIn.id];
         if (!modState) return;
         var api = 'window.' + builtIn.api;
-        syncTimers[builtIn.id] = setInterval(function () {
+        fetchers[builtIn.id] = function () {
             if (client !== c) return stopSync();
             c.send('Runtime.evaluate', { expression: api + '?' + api + '.takeDirty():null', contextId: contextId, returnByValue: true }).then(function (res) {
                 var value = res && res.result && res.result.value;
                 if (typeof value === 'string' && !modState.save(value)) log(builtIn.name + ' sent a state that could not be stored');
             }, function () { /* the context is gone; the next one restarts this */ });
-        }, opts.syncMs || 5000);
+        };
+        syncTimers[builtIn.id] = setInterval(fetchers[builtIn.id], opts.syncMs || 5000);
     }
 
     function stopSync() {
         for (var id in syncTimers) clearInterval(syncTimers[id]);
         syncTimers = {};
+        fetchers = {};
     }
 
     function inject(c, contextId) {
