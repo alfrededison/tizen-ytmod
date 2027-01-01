@@ -88,7 +88,11 @@ function createServer(opts) {
 
     function requirePin(body) {
         var r = parentPin.verify(body && body.pin);
-        if (!r.ok) throw fail(r.status, r.error, 'pin');
+        if (r.ok) return;
+        var e = fail(r.status, r.error, 'pin');
+        e.triesLeft = r.triesLeft;
+        e.lockedSec = r.lockedSec;
+        throw e;
     }
 
     function copyModules() {
@@ -225,7 +229,7 @@ function createServer(opts) {
         }
 
         p.then(function (body) { send(res, 200, body); }, function (err) {
-            send(res, err.status || 500, { error: err.message, code: err.code || null, state: stateBody() });
+            send(res, err.status || 500, { error: err.message, code: err.code || null, triesLeft: err.triesLeft, lockedSec: err.lockedSec, state: stateBody() });
         });
     }
 
