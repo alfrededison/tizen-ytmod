@@ -18,7 +18,7 @@ const cdp = require('../service/lib/cdp');
 const scripts = require('../service/lib/scripts');
 const storeLib = require('../service/lib/store');
 const modulesLib = require('../service/lib/modules');
-const { createModState } = require('../service/lib/modstate');
+const { createModState, createModStates } = require('../service/lib/modstate');
 const { core: screenTimeCore } = require('../modules/screentime/src/core.js');
 const { createInjector } = require('../service/lib/injector');
 const { createServer } = require('../service/lib/server');
@@ -30,8 +30,9 @@ const YT = 'https://www.youtube.com';
 // A DevTools endpoint: /json/list + a WebSocket that answers every command,
 // and fires executionContextCreated for YouTube after Page.navigate.
 // failKeys: module state keys (window.__ytmodState_<id>) that report an error.
-// dirty: what Screen Time's takeDirty() answers, one entry per call, then null.
-function startFakeDevtools({ evaluateThrows = false, failKeys = [], dirty = [] } = {}) {
+// dirty, mathDirty: what the takeDirty() of Screen Time and of Math Tube
+// answers, one entry per call, then null.
+function startFakeDevtools({ evaluateThrows = false, failKeys = [], dirty = [], mathDirty = [] } = {}) {
     const calls = [];
     const server = http.createServer((req, res) => {
         if (req.url === '/json/list' || req.url === '/json') {
@@ -58,8 +59,8 @@ function startFakeDevtools({ evaluateThrows = false, failKeys = [], dirty = [] }
                 const failed = poll[1] === '__ytmodState' ? evaluateThrows : failKeys.includes(poll[1]);
                 const outcome = failed ? { status: 'error', error: 'TypeError: boom\n    at x (y.js:1:2)' } : { status: 'ok' };
                 result = { result: { type: 'string', value: JSON.stringify(outcome) } };
-            } else if (msg.method === 'Runtime.evaluate' && /^window\.__ytmodScreenTime\?/.test(msg.params.expression)) {
-                const next = dirty.shift();
+            } else if (msg.method === 'Runtime.evaluate' && /^window\.__ytmod(ScreenTime|MathTube)\?/.test(msg.params.expression)) {
+                const next = (/ScreenTime/.test(msg.params.expression) ? dirty : mathDirty).shift();
                 result = { result: next === undefined ? { type: 'object', subtype: 'null', value: null } : { type: 'string', value: next } };
             }
             ws.send(JSON.stringify({ id: msg.id, result }));
@@ -169,11 +170,13 @@ function startFakeGitHub(versions, { badDigest = false } = {}) {
             const releases = [
                 { tag_name: 'v1.2.0', assets: [{ name: 'installer-unsigned.wgt', browser_download_url: `${base}/nope` }] },
                 { tag_name: 'screentime-v9.9.9', draft: true, assets: [asset('9.9.9', 'draft()')] },
+                { tag_name: 'math-tube-v0.1.0', assets: [{ name: 'math-tube.js', browser_download_url: `${base}/dl/math`, digest: 'sha256:' + sha('math()') }] },
                 { tag_name: 'screentime-v8.8.8', assets: [{ name: 'notes.txt', browser_download_url: `${base}/nope` }] }
             ].concat(Object.keys(versions).map((v) => ({ tag_name: 'screentime-v' + v, assets: [asset(v, versions[v])] })));
             res.setHeader('Content-Type', 'application/json');
             return res.end(JSON.stringify(releases));
         }
+        if (req.url === '/dl/math') return res.end('math()');
         if ((m = /^\/dl\/([\d.]+)$/.exec(req.url)) && versions[m[1]]) return res.end(versions[m[1]]);
         res.statusCode = 404;
         res.end('{}');
@@ -230,13 +233,15 @@ function startSelfSignedSite(files, redirects = {}) {
 
 function tmpDir() { return fs.mkdtempSync(path.join(os.tmpdir(), 'ytmod-')); }
 
-const DEFAULT_MODULES = { screentime: { source: 'bundled', version: 'latest' }, custom: [] };
+const DEFAULT_MODULES = { screentime: { source: 'bundled', version: 'latest' }, 'math-tube': { source: 'bundled', version: 'latest' }, custom: [] };
 
-function addScreenTime(bundledDir, version, code) {
-    fs.writeFileSync(path.join(bundledDir, 'screentime.js'), code);
-    fs.writeFileSync(path.join(bundledDir, 'screentime.meta.json'), JSON.stringify({ version }));
+function addModule(bundledDir, id, version, code) {
+    fs.writeFileSync(path.join(bundledDir, id + '.js'), code);
+    fs.writeFileSync(path.join(bundledDir, id + '.meta.json'), JSON.stringify({ version }));
     return bundledDir;
 }
+
+const addScreenTime = (bundledDir, version, code) => addModule(bundledDir, 'screentime', version, code);
 
 // A Screen Time state with the parent PIN set.
 function stateWithPin(pin, extra = {}) {
@@ -383,34 +388,39 @@ test('Screen Time source: off, bundled, GitHub latest and pinned, cache, and fal
     const cacheDir = path.join(tmpDir(), 'userscripts');
     const ctx = { bundledDir: addScreenTime(makeBundledDir(), '0.1.0', 'bundled()'), cacheDir };
 
-    assert.strictEqual(await modulesLib.resolveScreenTime({ source: 'off', version: 'latest' }, ctx), null);
-    const bundled = await modulesLib.resolveScreenTime({ source: 'bundled', version: 'latest' }, ctx);
+    assert.strictEqual(await modulesLib.resolveBuiltIn('screentime', { source: 'off', version: 'latest' }, ctx), null);
+    const bundled = await modulesLib.resolveBuiltIn('screentime', { source: 'bundled', version: 'latest' }, ctx);
     assert.deepStrictEqual([bundled.id, bundled.code, bundled.label, bundled.warning], ['screentime', 'bundled()', 'Screen Time 0.1.0 (bundled)', null]);
     assert.strictEqual(gh.hits.length, 0, 'neither asks GitHub');
 
-    assert.deepStrictEqual(await modulesLib.listVersions(), { latest: '0.10.0', versions: ['0.10.0', '0.2.0', '0.1.0'] });
-    const latest = await modulesLib.resolveScreenTime({ source: 'github', version: 'latest' }, ctx);
+    assert.deepStrictEqual(await modulesLib.listVersions('screentime'), { latest: '0.10.0', versions: ['0.10.0', '0.2.0', '0.1.0'] });
+    const latest = await modulesLib.resolveBuiltIn('screentime', { source: 'github', version: 'latest' }, ctx);
     assert.deepStrictEqual([latest.code, latest.from, latest.version], ['st0100()', 'github', '0.10.0']);
-    const pinned = await modulesLib.resolveScreenTime({ source: 'github', version: '0.2.0' }, ctx);
+    const pinned = await modulesLib.resolveBuiltIn('screentime', { source: 'github', version: '0.2.0' }, ctx);
     assert.strictEqual(pinned.code, 'st020()');
 
+    // The other module's releases are its own.
+    assert.deepStrictEqual((await modulesLib.listVersions('math-tube')).versions, ['0.1.0']);
+    const math = await modulesLib.resolveBuiltIn('math-tube', { source: 'github', version: 'latest' }, ctx);
+    assert.deepStrictEqual([math.id, math.code, math.label], ['math-tube', 'math()', 'Math Tube 0.1.0 (GitHub)']);
+
     const before = gh.hits.length;
-    const again = await modulesLib.resolveScreenTime({ source: 'github', version: '0.2.0' }, ctx);
+    const again = await modulesLib.resolveBuiltIn('screentime', { source: 'github', version: '0.2.0' }, ctx);
     assert.deepStrictEqual([again.code, again.from], ['st020()', 'cache']);
     assert.strictEqual(gh.hits.length, before, 'a pinned version that is cached needs no network');
-    const unknown = await modulesLib.resolveScreenTime({ source: 'github', version: '7.7.7' }, ctx);
+    const unknown = await modulesLib.resolveBuiltIn('screentime', { source: 'github', version: '7.7.7' }, ctx);
     assert.strictEqual(unknown.code, 'bundled()');
     assert.match(unknown.warning, /version 7\.7\.7 is not released.*using the bundled 0\.1\.0/);
 
     process.env.TBOX_GITHUB_API = 'http://127.0.0.1:1';
-    const offlineLatest = await modulesLib.resolveScreenTime({ source: 'github', version: 'latest' }, ctx);
+    const offlineLatest = await modulesLib.resolveBuiltIn('screentime', { source: 'github', version: 'latest' }, ctx);
     assert.strictEqual(offlineLatest.code, 'st0100()');
     assert.match(offlineLatest.warning, /using the cached 0\.10\.0/);
-    const offlinePinned = await modulesLib.resolveScreenTime({ source: 'github', version: '0.3.0' }, ctx);
+    const offlinePinned = await modulesLib.resolveBuiltIn('screentime', { source: 'github', version: '0.3.0' }, ctx);
     assert.strictEqual(offlinePinned.code, 'bundled()');
     assert.match(offlinePinned.warning, /using the bundled 0\.1\.0/);
 
-    const bare = await modulesLib.resolveScreenTime({ source: 'github', version: 'latest' }, { bundledDir: makeBundledDir(), cacheDir: null });
+    const bare = await modulesLib.resolveBuiltIn('screentime', { source: 'github', version: 'latest' }, { bundledDir: makeBundledDir(), cacheDir: null });
     assert.strictEqual(bare.code, null);
     assert.match(bare.warning, /no bundled Screen Time/);
 });
@@ -420,7 +430,7 @@ test('Screen Time from GitHub is refused when it does not match the published di
     t.after(() => gh.close());
     withEnv(t, { TBOX_GITHUB_API: gh.url });
     const cacheDir = path.join(tmpDir(), 'userscripts');
-    const r = await modulesLib.resolveScreenTime({ source: 'github', version: 'latest' }, { bundledDir: addScreenTime(makeBundledDir(), '0.1.0', 'bundled()'), cacheDir });
+    const r = await modulesLib.resolveBuiltIn('screentime', { source: 'github', version: 'latest' }, { bundledDir: addScreenTime(makeBundledDir(), '0.1.0', 'bundled()'), cacheDir });
     assert.strictEqual(r.code, 'bundled()');
     assert.match(r.warning, /integrity check failed/);
     assert.ok(!fs.existsSync(path.join(cacheDir, 'screentime-0.2.0.js')), 'and it is not cached');
@@ -477,7 +487,7 @@ test('modules are never fetched over a connection whose certificate cannot be ch
     await assert.rejects(modulesLib.fetchCustom(site.url + '/mod.js', ctx), /self.signed|certificate/i);
     const entry = { id: modulesLib.customId(site.url + '/mod.js'), url: site.url + '/mod.js', enabled: true };
     withEnv(t, { TBOX_GITHUB_API: site.url });
-    await assert.rejects(modulesLib.listVersions(), /self.signed|certificate/i);
+    await assert.rejects(modulesLib.listVersions('screentime'), /self.signed|certificate/i);
     const list = await modulesLib.resolveModules({ screentime: { source: 'github', version: 'latest' }, custom: [entry] }, ctx);
     assert.deepStrictEqual(list.map((m) => m.code), ['bundled()', null]);
     assert.match(list[0].warning, /certificate.*using the bundled 0\.1\.0/i);
@@ -510,7 +520,7 @@ test('one module that cannot even be read from disk does not take the others, or
     assert.deepStrictEqual(list.map((m) => m.code), ['bundled()', null, 'ok()']);
     assert.match(list[0].warning, /could not be loaded as configured \(EISDIR.*using the bundled 0\.1\.0/);
     assert.match(list[1].warning, /Could not load gone\.js.*EISDIR.*skipped/);
-    const latest = await modulesLib.resolveScreenTime({ source: 'github', version: 'latest' }, ctx);
+    const latest = await modulesLib.resolveBuiltIn('screentime', { source: 'github', version: 'latest' }, ctx);
     assert.strictEqual(latest.code, 'bundled()', 'the newest cached version being unreadable ends at the bundled copy too');
 });
 
@@ -567,7 +577,7 @@ test('module state: wrong PINs and the lockout are remembered across a service r
 
 // ---- injector ------------------------------------------------------------------
 
-async function setupFlow(t, { device, devtools, store, modState, bundledDir, syncMs } = {}) {
+async function setupFlow(t, { device, devtools, store, modStates, bundledDir, syncMs } = {}) {
     const dt = await startFakeDevtools(devtools || {});
     const sdbd = await startFakeSdbd([[/^0 debug TboxYtMod1\.YouTube$/, `... successfully launched pid = 4242 with debug 1 port: ${dt.port}\n`]], { keepOpen: true });
     const devApi = await startFakeDevApi(device || { developerMode: '1', developerIP: '127.0.0.1', ip: '127.0.0.1' });
@@ -575,7 +585,7 @@ async function setupFlow(t, { device, devtools, store, modState, bundledDir, syn
     const inj = createInjector({
         tv: fakeTv(launched),
         store: store || storeLib.createStore(tmpDir()),
-        modState,
+        modStates,
         bundledDir: bundledDir || makeBundledDir('1.15.2'),
         sdb: { port: sdbd.port },
         devInfo: { url: devApi.url },
@@ -652,47 +662,52 @@ test('a failed debug launch brings the UI back to show the error', async (t) => 
     assert.deepStrictEqual(launched, ['TboxYtMod1.YouTube']);
 });
 
-test('modules are injected before TizenTube: Screen Time with its saved state first, then custom ones', async (t) => {
+test('modules are injected before TizenTube: the built-in ones with their saved state first, then custom ones', async (t) => {
     withEnv(t, { TBOX_ALLOW_HTTP_MODULES: '1' });
     const site = await startFakeSite({ '/one.js': 'window.__one = 1;', '/two.js': 'window.__two = 2;' });
     t.after(() => site.close());
     const dataDir = tmpDir();
     const store = storeLib.createStore(dataDir);
     store.set({ modules: { screentime: { source: 'bundled' }, custom: [{ url: site.url + '/one.js' }, { url: site.url + '/gone.js' }, { url: site.url + '/two.js' }] } });
-    const modState = createModState(dataDir);
+    const modStates = createModStates(dataDir);
+    const modState = modStates.screentime;
     const seed = stateWithPin('1234', { usedSec: 600, note: 'line\u2028separator' });
     modState.save(JSON.stringify(seed));
+    modStates['math-tube'].save(JSON.stringify({ v: 1, due: true }));
     const newer = JSON.stringify(stateWithPin('1234', { usedSec: 720, savedAt: 2000 }));
     const { dt, inj } = await setupFlow(t, {
-        store, modState, syncMs: 20,
-        bundledDir: addScreenTime(makeBundledDir('1.15.2'), '0.1.0', 'window.__st = "screen time";'),
-        devtools: { dirty: [newer] }
+        store, modStates, syncMs: 20,
+        bundledDir: addModule(addScreenTime(makeBundledDir('1.15.2'), '0.1.0', 'window.__st = "screen time";'), 'math-tube', '0.3.0', 'window.__mt = "math tube";'),
+        devtools: { dirty: [newer], mathDirty: ['{"v":1,"due":false}'] }
     });
 
     await inj.prepare();
     assert.strictEqual(inj.state.steps.find((s) => s.key === 'script').detail,
-        `TizenTube 1.15.2 (bundled) + Screen Time 0.1.0 (bundled) + one.js · ${site.url.slice(7)} + two.js · ${site.url.slice(7)}`);
-    assert.deepStrictEqual(inj.state.modules.map((m) => m.loaded), [true, true, false, true]);
+        `TizenTube 1.15.2 (bundled) + Screen Time 0.1.0 (bundled) + Math Tube 0.3.0 (bundled) + one.js · ${site.url.slice(7)} + two.js · ${site.url.slice(7)}`);
+    assert.deepStrictEqual(inj.state.modules.map((m) => m.loaded), [true, true, true, false, true]);
     await inj.launchDebug();
     await waitFor(() => inj.state.phase === 'running');
 
     const sent = injections(dt);
-    assert.deepStrictEqual(sent.map((c) => c.params.contextId), [9, 9, 9, 9], 'all in the YouTube main-frame context');
-    const [st, one, two, tt] = sent.map((c) => c.params.expression);
+    assert.deepStrictEqual(sent.map((c) => c.params.contextId), [9, 9, 9, 9, 9], 'all in the YouTube main-frame context');
+    const [st, mt, one, two, tt] = sent.map((c) => c.params.expression);
     assert.match(st, /^window\.__ytmodHost=\{"api":1,"seed":\{.*"usedSec":600.*\},"launchId":"\d+"\};\(function\(\)\{if\(window\.__ytmodState_screentime\)/);
     assert.ok(st.includes('line\\u2028separator') && !st.includes('\u2028'), 'line separators in the seed are escaped for old engines');
     assert.match(st, /window\.__st = "screen time";/);
     assert.ok(!/if\(document\.body\)run\(\)/.test(st), 'Screen Time does not wait for <body>: it must see keys first');
+    assert.match(mt, /^window\.__ytmodMathHost=\{"api":1,"seed":\{"v":1,"due":true\},"launchId":"\d+"\};\(function\(\)\{if\(window\.__ytmodState_math_tube\)/);
+    assert.ok(!/if\(document\.body\)run\(\)/.test(mt), 'and neither does Math Tube');
     assert.match(one, /window\.__one = 1;[\s\S]*if\(document\.body\)run\(\)/);
     assert.match(two, /window\.__two = 2;/);
     assert.match(tt, /window\.__tt = "bundled"/);
-    assert.ok(!/__ytmodHost/.test(one + two + tt), 'only Screen Time gets the host object');
+    assert.ok(!/__ytmod(Math)?Host/.test(one + two + tt), 'only the built-in modules get a host object');
 
     // The start toast names what was loaded and what was skipped.
-    await waitFor(() => dt.calls.some((c) => c.method === 'Runtime.evaluate' && /YT Mod: TizenTube 1\.15\.2 \(bundled\) \+ Screen Time 0\.1\.0 \(bundled\) \+ one\.js[^"]*\+ two\.js[^"]*Could not download gone\.js[^"]*skipped/.test(c.params.expression)));
+    await waitFor(() => dt.calls.some((c) => c.method === 'Runtime.evaluate' && /YT Mod: TizenTube 1\.15\.2 \(bundled\) \+ Screen Time 0\.1\.0 \(bundled\) \+ Math Tube 0\.3\.0 \(bundled\) \+ one\.js[^"]*\+ two\.js[^"]*Could not download gone\.js[^"]*skipped/.test(c.params.expression)));
 
-    // Screen Time's changed state is fetched and stored for the next launch.
-    await waitFor(() => modState.get().usedSec === 720);
+    // The changed states are fetched and stored for the next launch, each in its own file.
+    await waitFor(() => modState.get().usedSec === 720 && modStates['math-tube'].get().due === false);
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(dataDir, 'math-tube-state.json'), 'utf8')), { v: 1, due: false });
     assert.strictEqual(JSON.parse(fs.readFileSync(path.join(dataDir, 'screentime-state.json'), 'utf8')).usedSec, 720);
     dt.closeClients();
     await waitFor(() => inj.state.phase === 'idle');
@@ -713,10 +728,11 @@ test('a module that throws is reported in a toast and the log, and YouTube still
     assert.strictEqual(inj.state.error, null);
 });
 
-test('Screen Time switched off is not injected', async (t) => {
+test('built-in modules switched off are not injected', async (t) => {
     const store = storeLib.createStore(tmpDir());
-    store.set({ modules: { screentime: { source: 'off' } } });
-    const { dt, inj } = await setupFlow(t, { store, bundledDir: addScreenTime(makeBundledDir('1.15.2'), '0.1.0', 'window.__st = 1;') });
+    store.set({ modules: { screentime: { source: 'off' }, 'math-tube': { source: 'off' } } });
+    const bundledDir = addModule(addScreenTime(makeBundledDir('1.15.2'), '0.1.0', 'window.__st = 1;'), 'math-tube', '0.1.0', 'window.__mt = 1;');
+    const { dt, inj } = await setupFlow(t, { store, bundledDir });
     await inj.prepare();
     await inj.launchDebug();
     await waitFor(() => inj.state.phase === 'running');
@@ -770,21 +786,26 @@ test('local API: modules can be changed freely until Screen Time has a PIN, then
     t.after(() => site.close());
     const dataDir = tmpDir();
     const store = storeLib.createStore(dataDir);
-    const modState = createModState(dataDir);
+    const modStates = createModStates(dataDir);
+    const modState = modStates.screentime;
     const bundledDir = addScreenTime(makeBundledDir('1.15.2'), '0.1.0', 'window.__st = 1;');
-    const { inj } = await setupFlow(t, { store, modState, bundledDir });
-    const api = createServer({ port: 0, injector: inj, store, modState, tv: fakeTv(), bundledDir });
+    const { inj } = await setupFlow(t, { store, modStates, bundledDir });
+    const api = createServer({ port: 0, injector: inj, store, modStates, tv: fakeTv(), bundledDir });
     const port = await new Promise((r) => api.listen('127.0.0.1', r));
     t.after(() => api.close());
     const post = (p, json) => call(port, 'POST', p, { json });
 
     let view = (await call(port, 'GET', '/api/state')).body.moduleSettings;
-    assert.deepStrictEqual(view, { screentime: { source: 'bundled', version: 'latest', bundled: '0.1.0' }, custom: [], max: 10, hasPin: false, locked: false });
+    assert.deepStrictEqual(view, {
+        screentime: { source: 'bundled', version: 'latest', bundled: '0.1.0' }, 'math-tube': { source: 'bundled', version: 'latest', bundled: null },
+        custom: [], max: 10, locked: false
+    });
     assert.strictEqual((await call(port, 'POST', '/api/modules', { json: {}, origin: 'https://evil.example' })).status, 403);
 
-    const versions = (await call(port, 'GET', '/api/modules/versions')).body;
+    const versions = (await call(port, 'GET', '/api/modules/versions?id=screentime')).body;
     assert.deepStrictEqual([versions.bundled, versions.versions], ['0.1.0', []]);
     assert.ok(versions.error, 'GitHub being down is reported, not thrown');
+    assert.strictEqual((await call(port, 'GET', '/api/modules/versions?id=nope')).status, 404);
 
     // No PIN yet: adding, switching and removing need none.
     assert.strictEqual((await post('/api/modules/add', { url: 'ftp://a.example/mod.js' })).status, 400);
@@ -802,7 +823,7 @@ test('local API: modules can be changed freely until Screen Time has a PIN, then
     // The page sets a PIN inside YouTube; the service learns it from the state.
     modState.save(JSON.stringify(stateWithPin('2580')));
     view = (await call(port, 'GET', '/api/state')).body;
-    assert.deepStrictEqual([view.moduleSettings.hasPin, view.moduleSettings.locked], [true, true]);
+    assert.strictEqual(view.moduleSettings.locked, true);
     assert.ok(!JSON.stringify(view).includes(modState.get().pin.hash), 'the state never carries the PIN hash');
 
     for (const [p, json] of [['/api/modules', { screentime: { source: 'off' } }], ['/api/modules', { custom: { id: mod.id, remove: true } }],
@@ -825,6 +846,31 @@ test('local API: modules can be changed freely until Screen Time has a PIN, then
     for (let i = 0; i < 4; i++) assert.strictEqual((await post('/api/modules/unlock', { pin: '0000' })).status, 403);
     assert.strictEqual((await post('/api/modules/unlock', { pin: '0000' })).status, 429);
     assert.strictEqual((await post('/api/modules/unlock', { pin: '2580' })).status, 429);
+});
+
+test('local API: Math Tube\'s PIN protects the modules too; while Screen Time is on and has one, that one counts', async (t) => {
+    const store = storeLib.createStore(tmpDir());
+    const modStates = createModStates(null);
+    const { inj } = await setupFlow(t, { store, modStates });
+    const api = createServer({ port: 0, injector: inj, store, modStates, tv: fakeTv(), bundledDir: makeBundledDir() });
+    const port = await new Promise((r) => api.listen('127.0.0.1', r));
+    t.after(() => api.close());
+    const post = (json) => call(port, 'POST', '/api/modules', { json });
+    const off = (id, pin) => post({ pin, [id]: { source: 'off' } });
+
+    modStates['math-tube'].save(JSON.stringify(stateWithPin('1111')));
+    assert.strictEqual((await call(port, 'GET', '/api/state')).body.moduleSettings.locked, true);
+    assert.strictEqual((await off('math-tube')).status, 403);
+    assert.strictEqual((await off('screentime')).status, 403);
+
+    modStates.screentime.save(JSON.stringify(stateWithPin('2222')));
+    assert.strictEqual((await off('math-tube', '1111')).status, 403);
+    assert.strictEqual((await off('screentime', '2222')).body.modules.locked, true, 'Math Tube still has one');
+    assert.strictEqual((await off('math-tube', '2222')).status, 403);
+    assert.deepStrictEqual((await off('math-tube', '1111')).body.modules, {
+        screentime: { source: 'off', version: 'latest', bundled: null }, 'math-tube': { source: 'off', version: 'latest', bundled: null },
+        custom: [], max: 10, locked: false
+    });
 });
 
 // ---- built bundle ----------------------------------------------------------------
@@ -861,11 +907,16 @@ test('built ES5 bundle boots and injects the real bundled TizenTube end to end',
     assert.strictEqual(state.phase, 'running', JSON.stringify(state.steps));
     const meta = JSON.parse(fs.readFileSync(path.join(__dirname, '../build/ytmod/userscript/meta.json'), 'utf8'));
     assert.strictEqual(state.script.label, `TizenTube ${meta.version} (bundled)`);
-    const [screenTime, tizenTube] = injections(dt).map((c) => c.params.expression);
+    const [screenTime, mathTube, tizenTube] = injections(dt).map((c) => c.params.expression);
     assert.ok(tizenTube.length > 100000, 'the real userscript was sent');
-    // The package's own Screen Time build goes in first, with the host object.
-    const stMeta = JSON.parse(fs.readFileSync(path.join(__dirname, '../build/ytmod/userscript/screentime.meta.json'), 'utf8'));
-    assert.deepStrictEqual(state.modules, [{ id: 'screentime', label: `Screen Time ${stMeta.version} (bundled)`, loaded: true, warning: null }]);
+    // The package's own builds of the modules go in first, with their host objects.
+    const [stMeta, mtMeta] = ['screentime', 'math-tube'].map((id) => JSON.parse(fs.readFileSync(path.join(__dirname, `../build/ytmod/userscript/${id}.meta.json`), 'utf8')));
+    assert.deepStrictEqual(state.modules, [
+        { id: 'screentime', label: `Screen Time ${stMeta.version} (bundled)`, loaded: true, warning: null },
+        { id: 'math-tube', label: `Math Tube ${mtMeta.version} (bundled)`, loaded: true, warning: null }
+    ]);
+    assert.match(mathTube, /^window\.__ytmodMathHost=\{"api":1,"seed":null,"launchId":"\d+"\};/);
+    assert.ok(mathTube.includes(`/*! Math Tube ${mtMeta.version} |`) && mathTube.includes('__ytmodMathTube'));
     assert.match(screenTime, /^window\.__ytmodHost=\{"api":1,"seed":null,"launchId":"\d+"\};/);
     assert.ok(screenTime.includes(`/*! Screen Time ${stMeta.version} |`) && screenTime.includes('__ytmodScreenTime'));
 });
@@ -893,6 +944,7 @@ test('launcher: the number keys of the remote are registered and enter the PIN',
     const registered = new Set();
     const elements = {};
     const unlocks = [];
+    const changes = [];
     let onKeyDown = null;
     const sandbox = {
         // Frozen, so the splash does not run out and start YouTube.
@@ -910,6 +962,10 @@ test('launcher: the number keys of the remote are registered and enter the PIN',
                 let data = { phase: 'idle', moduleSettings: { screentime: { source: 'bundled', version: 'latest' }, custom: [], max: 10, locked: true } };
                 if (this.url.endsWith('/api/modules/unlock')) {
                     unlocks.push(JSON.parse(body).pin);
+                    data = { modules: data.moduleSettings };
+                }
+                if (this.url.endsWith('/api/modules')) {
+                    changes.push(JSON.parse(body));
                     data = { modules: data.moduleSettings };
                 }
                 this.status = 200;
@@ -930,5 +986,12 @@ test('launcher: the number keys of the remote are registered and enter the PIN',
     for (const d of [1, 2, 3, 4]) press(48 + d);
     assert.deepStrictEqual(unlocks, ['1234']);
     assert.strictEqual(elements.settings.className, 'screen', 'the modules list opened');
+
+    // Math Tube is the second row; its first choice is "Off".
+    press(40);
+    press(13);
+    assert.strictEqual(elements.settingsHeading.textContent, 'Math Tube');
+    press(13);
+    assert.deepStrictEqual(changes, [{ pin: '1234', 'math-tube': { source: 'off', version: 'latest' } }]);
     for (let d = 0; d <= 9; d++) assert.ok(registered.has(String(d)), `key ${d}`);
 });

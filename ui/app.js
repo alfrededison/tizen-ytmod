@@ -8,8 +8,9 @@
  *
  * Two settings screens, one key each on the splash:
  *   ▲ / GREEN  where TizenTube comes from
- *   ▼ / RED    modules: Screen Time (on/off/version) and custom script URLs.
- *              Once Screen Time has a parent PIN, this screen asks for it.
+ *   ▼ / RED    modules: Screen Time and Math Tube (on/off/version) and custom
+ *              script URLs. Once one of them has a parent PIN, this screen
+ *              asks for it.
  */
 (function () {
     'use strict';
@@ -22,6 +23,11 @@
     var SPLASH_MS = 1500;
     var LOADING_WATCHDOG_MS = 30000;
     var URL_PREFIX = 'https://';
+    // The same ids as in service/lib/modules.js.
+    var BUILT_IN = [
+        { id: 'screentime', name: 'Screen Time', intro: 'stIntro' },
+        { id: 'math-tube', name: 'Math Tube', intro: 'mtIntro' }
+    ];
 
     var screen = null;
     var splashTimer = null;
@@ -144,13 +150,17 @@
     }
 
     function moduleSettings() {
-        return (lastState && lastState.moduleSettings) || { screentime: { source: 'off', version: 'latest', bundled: null }, custom: [], max: 0, locked: false };
+        return (lastState && lastState.moduleSettings) || { custom: [], max: 0, locked: false };
+    }
+
+    function builtInSetting(id) {
+        return moduleSettings()[id] || { source: 'off', version: 'latest', bundled: null };
     }
 
     function modulesLabel() {
         var m = moduleSettings();
         var parts = [];
-        if (m.screentime.source !== 'off') parts.push('Screen Time');
+        for (var b = 0; b < BUILT_IN.length; b++) if (builtInSetting(BUILT_IN[b].id).source !== 'off') parts.push(BUILT_IN[b].name);
         var enabled = 0;
         for (var i = 0; i < m.custom.length; i++) if (m.custom[i].enabled) enabled++;
         if (enabled) parts.push(T('nModules', { n: enabled }));
@@ -352,7 +362,7 @@
         openModules();
     }
 
-    function screenTimeTag(st) {
+    function builtInTag(st) {
         if (st.source === 'off') return T('off');
         if (st.source === 'bundled') return T('on') + ' · ' + T('stBundled').toLowerCase() + (st.bundled ? ' ' + st.bundled : '');
         return T('on') + ' · GitHub ' + st.version;
@@ -360,21 +370,25 @@
 
     function showModules(note, focus) {
         var m = moduleSettings();
-        var items = [{ label: 'Screen Time', tag: screenTimeTag(m.screentime), run: function () { openScreenTime(); } }];
+        var items = [];
+        function builtInRow(mod, index) {
+            return { label: mod.name, tag: builtInTag(builtInSetting(mod.id)), run: function () { openBuiltIn(mod, index); } };
+        }
+        for (var b = 0; b < BUILT_IN.length; b++) items.push(builtInRow(BUILT_IN[b], b));
         function customRow(c, index) {
             return { label: c.name, tag: c.enabled ? T('on') : T('off'), run: function () { openCustom(c.id, index); } };
         }
-        for (var i = 0; i < m.custom.length; i++) items.push(customRow(m.custom[i], i + 1));
+        for (var i = 0; i < m.custom.length; i++) items.push(customRow(m.custom[i], BUILT_IN.length + i));
         if (m.custom.length < m.max) items.push({ label: T('addModule'), tag: m.custom.length + '/' + m.max, run: openAdd });
         if (focus !== undefined) settingsFocus = focus;
         setList(T('modulesHeading'), T('modulesIntro'), items, note || '', startSplash, function (n) { showModules(n, settingsFocus); });
     }
 
-    function openScreenTime() {
+    function openBuiltIn(mod, row) {
         settingsFocus = 0;
-        function back() { showModules('', 0); }
+        function back() { showModules('', row); }
         function build(v, note) {
-            var cur = moduleSettings().screentime;
+            var cur = builtInSetting(mod.id);
             var github = cur.source === 'github';
             var items = [
                 { label: T('stOff'), value: { source: 'off', version: 'latest' }, current: cur.source === 'off' },
@@ -383,11 +397,13 @@
             ];
             var versions = v.versions || [];
             for (var i = 0; i < versions.length; i++) {
-                items.push({ label: T('stVersion', { v: versions[i] }), tag: versions[i] === v.bundled ? T('sameAsBundled') : 'GitHub', value: { source: 'github', version: versions[i] }, current: github && cur.version === versions[i] });
+                items.push({ label: mod.name + ' ' + versions[i], tag: versions[i] === v.bundled ? T('sameAsBundled') : 'GitHub', value: { source: 'github', version: versions[i] }, current: github && cur.version === versions[i] });
             }
             function choose(index) {
                 return function () {
-                    postModules('/api/modules', { screentime: items[index].value }, function () {
+                    var change = {};
+                    change[mod.id] = items[index].value;
+                    postModules('/api/modules', change, function () {
                         markCurrent(index);
                         renderSettings(esc(T('saved')));
                     });
@@ -396,14 +412,14 @@
             for (var j = 0; j < items.length; j++) items[j].run = choose(j);
             // `token` follows every rebuild of this list, so the versions
             // below still land after a redraw.
-            token = setList('Screen Time', T('stIntro'), items, note, back, function (n) { build(v, n); });
+            token = setList(mod.name, T(mod.intro), items, note, back, function (n) { build(v, n); });
         }
         var token;
-        build({ bundled: moduleSettings().screentime.bundled }, esc(T('loadingGithub')));
-        request('GET', '/api/modules/versions', null, function (err, v) {
+        build({ bundled: builtInSetting(mod.id).bundled }, esc(T('loadingGithub')));
+        request('GET', '/api/modules/versions?id=' + mod.id, null, function (err, v) {
             if (token !== listToken) return;
             v = v || {};
-            if (!v.bundled) v.bundled = moduleSettings().screentime.bundled;
+            if (!v.bundled) v.bundled = builtInSetting(mod.id).bundled;
             build(v, err || v.error ? esc(T('noGithub', { e: (err && err.message) || v.error })) : '');
         });
     }
@@ -457,7 +473,7 @@
             }
             if (lastState) lastState.moduleSettings = res.modules;
             var list = res.modules.custom;
-            showModules(esc(T('added', { name: list[list.length - 1].name })), list.length);
+            showModules(esc(T('added', { name: list[list.length - 1].name })), BUILT_IN.length + list.length - 1);
         });
     }
 

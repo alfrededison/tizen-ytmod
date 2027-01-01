@@ -9,8 +9,10 @@ const fs = require('fs');
 const path = require('path');
 const acorn = require('acorn');
 
+// In injection order, the same as in service/lib/modules.js.
 const MODULES = {
-    screentime: { name: 'Screen Time', files: ['core.js', 'i18n.js', 'main.js'] }
+    screentime: { name: 'Screen Time', files: ['core.js', 'i18n.js', 'main.js'] },
+    'math-tube': { name: 'Math Tube', files: ['core.js', 'i18n.js', 'figure.js', 'main.js'] }
 };
 const SHARED = ['base.js', 'i18n.js', 'yt.js', 'ui.js', 'shell.js'];
 

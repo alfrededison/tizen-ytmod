@@ -117,6 +117,15 @@
             touch(now);
         }
 
+        // Takes over another module's PIN, so that a parent has only one. The
+        // count of wrong tries stays: it is about who sits there.
+        function adopt(record, now) {
+            var r = pinRecord(record);
+            if (!r || (s.pin && s.pin.salt === r.salt && s.pin.hash === r.hash)) return;
+            s.pin = r;
+            touch(now);
+        }
+
         // { ok: true } | { ok: false, triesLeft } | { ok: false, lockedSec }
         function check(pin, now) {
             // Never longer than one lock period, whatever the clock did meanwhile.
@@ -136,7 +145,7 @@
             return { ok: false, triesLeft: PIN_TRIES - s.pinFails };
         }
 
-        return { set: set, check: check, has: function () { return !!s.pin; } };
+        return { set: set, adopt: adopt, check: check, has: function () { return !!s.pin; } };
     }
 
     ST.base = {
@@ -145,6 +154,7 @@
         oneOf: oneOf,
         num: num,
         newer: newer,
+        pinRecord: pinRecord,
         readPin: readPin,
         pins: pins
     };

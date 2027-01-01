@@ -4,13 +4,13 @@
 // ignores requests from web pages (http/https Origin), so only the packaged
 // UI can drive it.
 //
-// The module routes (/api/modules*) also ask for the parent PIN once Screen
-// Time is on and has one: otherwise the launcher would be the way around it.
+// The module routes (/api/modules*) also ask for the parent PIN once a built-in
+// module is on and has one: otherwise the launcher would be the way around it.
 
 var http = require('http');
 var scripts = require('./scripts');
 var modulesLib = require('./modules');
-var createModState = require('./modstate').createModState;
+var createModStates = require('./modstate').createModStates;
 
 var VERSION = '0.3.0';
 
@@ -25,7 +25,7 @@ function createServer(opts) {
     var injector = opts.injector;
     var store = opts.store;
     var tv = opts.tv;
-    var modState = opts.modState || createModState(null);
+    var modStates = opts.modStates || createModStates(null);
     var port = opts.port === undefined ? 8094 : opts.port;
 
     function send(res, status, body) {
@@ -60,37 +60,47 @@ function createServer(opts) {
         return e;
     }
 
-    // The bundled copy is part of the installed package: its version cannot
+    // The bundled copies are part of the installed package: their versions cannot
     // change while the service runs, and /api/state is polled every second.
-    var bundledScreenTime;
-    function bundledVersion() {
-        if (bundledScreenTime === undefined) {
+    var bundledVersions = {};
+    function bundledVersion(id) {
+        if (bundledVersions[id] === undefined) {
             var b = null;
-            try { b = modulesLib.readBundled(opts.bundledDir); } catch (e) { /* shown as "no bundled copy" */ }
-            bundledScreenTime = b ? b.version : null;
+            try { b = modulesLib.readBundled(id, opts.bundledDir); } catch (e) { /* shown as "no bundled copy" */ }
+            bundledVersions[id] = b ? b.version : null;
         }
-        return bundledScreenTime;
+        return bundledVersions[id];
     }
 
-    function modulesLocked() {
-        return store.get().modules.screentime.source !== 'off' && modState.hasPin();
+    // The state whose PIN protects the modules, or null. Screen Time's comes
+    // first, like in YouTube, where Math Tube takes it over.
+    function pinKeeper() {
+        var m = store.get().modules;
+        for (var i = 0; i < modulesLib.BUILT_IN.length; i++) {
+            var id = modulesLib.BUILT_IN[i].id;
+            if (m[id].source !== 'off' && modStates[id].hasPin()) return modStates[id];
+        }
+        return null;
     }
 
     // What the launcher shows; never the PIN hash.
     function modulesView() {
         var m = store.get().modules;
-        return {
-            screentime: { source: m.screentime.source, version: m.screentime.version, bundled: bundledVersion() },
+        var view = {
             custom: m.custom.map(function (e) { return { id: e.id, url: e.url, name: modulesLib.displayName(e.url), enabled: e.enabled }; }),
             max: modulesLib.MAX_CUSTOM,
-            hasPin: modState.hasPin(),
-            locked: modulesLocked()
+            locked: !!pinKeeper()
         };
+        modulesLib.BUILT_IN.forEach(function (mod) {
+            view[mod.id] = { source: m[mod.id].source, version: m[mod.id].version, bundled: bundledVersion(mod.id) };
+        });
+        return view;
     }
 
     function requirePin(body) {
-        if (!modulesLocked()) return;
-        var r = modState.verifyPin(body && body.pin);
+        var keeper = pinKeeper();
+        if (!keeper) return;
+        var r = keeper.verifyPin(body && body.pin);
         if (!r.ok) throw fail(r.status, r.error, 'pin');
     }
 
@@ -100,7 +110,7 @@ function createServer(opts) {
 
     function changeModules(body) {
         var m = copyModules();
-        if (body.screentime) m.screentime = body.screentime;
+        modulesLib.BUILT_IN.forEach(function (mod) { if (body[mod.id]) m[mod.id] = body[mod.id]; });
         if (body.custom) {
             var index = -1;
             for (var i = 0; i < m.custom.length; i++) if (m.custom[i].id === body.custom.id) index = i;
@@ -113,8 +123,10 @@ function createServer(opts) {
             }
         }
         store.set({ modules: m });
-        var st = store.get().modules.screentime;
-        injector.log('Modules: Screen Time ' + (st.source === 'off' ? 'off' : st.source + ' ' + st.version) + ', ' + store.get().modules.custom.length + ' custom');
+        injector.log('Modules: ' + modulesLib.BUILT_IN.map(function (mod) {
+            var saved = store.get().modules[mod.id];
+            return mod.name + ' ' + (saved.source === 'off' ? 'off' : saved.source + ' ' + saved.version);
+        }).join(', ') + ', ' + store.get().modules.custom.length + ' custom');
         return { modules: modulesView() };
     }
 
@@ -189,10 +201,13 @@ function createServer(opts) {
                 return { settings: saved };
             });
         } else if (req.method === 'GET' && urlPath === '/api/modules/versions') {
-            p = modulesLib.listVersions({ log: injector.log }).then(function (v) {
-                return { bundled: bundledVersion(), latest: v.latest, versions: v.versions, error: null };
+            // ?id=<built-in module>
+            var wanted = modulesLib.builtIn((/[?&]id=([\w-]+)/.exec(req.url) || [])[1]);
+            if (!wanted) return send(res, 404, { error: 'No such module' });
+            p = modulesLib.listVersions(wanted.id, { log: injector.log }).then(function (v) {
+                return { bundled: bundledVersion(wanted.id), latest: v.latest, versions: v.versions, error: null };
             }, function (err) {
-                return { bundled: bundledVersion(), latest: null, versions: [], error: err.message };
+                return { bundled: bundledVersion(wanted.id), latest: null, versions: [], error: err.message };
             });
         } else if (req.method === 'POST' && urlPath === '/api/modules/unlock') {
             p = readJson(req).then(function (body) {

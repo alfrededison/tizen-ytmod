@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 'use strict';
 
-// Builds one built-in module on its own, for a `screentime-v*` release:
+// Builds one built-in module on its own, for a `screentime-v*` or
+// `math-tube-v*` release:
 //
 //   npm run build:screentime     # -> dist/screentime.js
+//   npm run build:math-tube      # -> dist/math-tube.js
 //
 // `npm run build` builds the same files into the YT Mod package.
 

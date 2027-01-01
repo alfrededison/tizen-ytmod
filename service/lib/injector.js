@@ -10,7 +10,7 @@
 //   devtools connected to the page over the Chrome DevTools Protocol
 //   inject   YouTube TV loaded and the userscript ran in it
 //
-// Modules (Screen Time, custom scripts; see modules.js) are injected into the
+// Modules (Screen Time, Math Tube, custom scripts; see modules.js) are injected into the
 // same contexts, before TizenTube. They are extras: one that fails is logged
 // and shown in a toast, and never fails the launch.
 //
@@ -33,7 +33,6 @@ var STEPS = [
 
 var MAX_LOG = 150;
 var STATE_KEY = '__ytmodState';
-var TAKE_DIRTY = 'window.__ytmodScreenTime?window.__ytmodScreenTime.takeDirty():null';
 
 function toastSnippet(message, color) {
     return '(function(m,c){function show(){var d=document.createElement("div");d.textContent=m;' +
@@ -47,7 +46,7 @@ function toastSnippet(message, color) {
 function createInjector(opts) {
     var tv = opts.tv;
     var store = opts.store;
-    var modState = opts.modState || null;
+    var modStates = opts.modStates || {};
     var youtubeUrl = opts.youtubeUrl || process.env.TBOX_YT_URL || 'https://www.youtube.com/tv';
     var youtubeOrigin = /^(https?:\/\/[^\/]+)/.exec(youtubeUrl)[1];
 
@@ -66,7 +65,7 @@ function createInjector(opts) {
     var script = null;
     var modules = [];       // resolved modules that have code, in injection order
     var launchId = '';
-    var syncTimer = null;
+    var syncTimers = {};    // module id -> interval
     var devInfo = null;
 
     function log(msg) {
@@ -292,22 +291,22 @@ function createInjector(opts) {
         return JSON.stringify(value).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
     }
 
-    // What Screen Time gets from us: its state as last saved here (it also
-    // keeps a copy in localStorage and uses the newer one) and an id that
-    // changes on every launch, so a reload inside YouTube continues the session.
-    function hostInfo() {
-        var host = { api: 1, seed: modState ? modState.get() : null, launchId: launchId };
+    // What a built-in module gets from us: its state as last saved here (it
+    // also keeps a copy in localStorage and uses the newer one) and an id that
+    // changes on every launch, so a reload inside YouTube continues a session.
+    function hostInfo(id) {
+        var host = { api: 1, seed: modStates[id] ? modStates[id].get() : null, launchId: launchId };
         var clock = opts.moduleClock;
         if (clock) { host.clockScale = clock.scale; host.clockBase = clock.base; }
         return host;
     }
 
     function injectModule(c, contextId, m) {
-        var builtIn = m.id === 'screentime';
-        var key = STATE_KEY + '_' + m.id;
-        // Screen Time must see every key before YouTube does, so it does not
-        // wait for <body>; it handles a missing document itself.
-        var expression = (builtIn ? 'window.__ytmodHost=' + jsLiteral(hostInfo()) + ';' : '') + wrapScript(m.code, key, !builtIn);
+        var builtIn = modulesLib.builtIn(m.id);
+        var key = STATE_KEY + '_' + m.id.replace(/\W/g, '_');
+        // The built-in ones must see every key before YouTube does, so they do
+        // not wait for <body>; they handle a missing document themselves.
+        var expression = (builtIn ? 'window.' + builtIn.host + '=' + jsLiteral(hostInfo(m.id)) + ';' : '') + wrapScript(m.code, key, !builtIn);
         c.send('Runtime.evaluate', { expression: expression, contextId: contextId, silent: false }).then(function (res) {
             if (res.exceptionDetails) {
                 var d = res.exceptionDetails;
@@ -320,29 +319,32 @@ function createInjector(opts) {
                 return c.send('Runtime.evaluate', { expression: toastSnippet('YT Mod: ' + m.label + ' failed', '#b8352e'), contextId: contextId });
             }
             log('Loaded module ' + m.label);
-            if (builtIn) startSync(c, contextId);
+            if (builtIn) startSync(c, contextId, builtIn);
         }).catch(function (err) {
             if (/context|closed/i.test(err.message)) return;
             log('Module ' + m.label + ' could not be injected: ' + err.message);
         });
     }
 
-    // Fetches Screen Time's state whenever it changed and stores it, so limits
-    // and usage outlive the page's own storage.
-    function startSync(c, contextId) {
-        stopSync();
+    // Fetches a built-in module's state whenever it changed and stores it, so
+    // limits and usage outlive the page's own storage.
+    function startSync(c, contextId, builtIn) {
+        clearInterval(syncTimers[builtIn.id]);
+        var modState = modStates[builtIn.id];
         if (!modState) return;
-        syncTimer = setInterval(function () {
+        var api = 'window.' + builtIn.api;
+        syncTimers[builtIn.id] = setInterval(function () {
             if (client !== c) return stopSync();
-            c.send('Runtime.evaluate', { expression: TAKE_DIRTY, contextId: contextId, returnByValue: true }).then(function (res) {
+            c.send('Runtime.evaluate', { expression: api + '?' + api + '.takeDirty():null', contextId: contextId, returnByValue: true }).then(function (res) {
                 var value = res && res.result && res.result.value;
-                if (typeof value === 'string' && !modState.save(value)) log('Screen Time sent a state that could not be stored');
+                if (typeof value === 'string' && !modState.save(value)) log(builtIn.name + ' sent a state that could not be stored');
             }, function () { /* the context is gone; the next one restarts this */ });
         }, opts.syncMs || 5000);
     }
 
     function stopSync() {
-        if (syncTimer) { clearInterval(syncTimer); syncTimer = null; }
+        for (var id in syncTimers) clearInterval(syncTimers[id]);
+        syncTimers = {};
     }
 
     function inject(c, contextId) {

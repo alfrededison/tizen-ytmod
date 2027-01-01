@@ -2,23 +2,23 @@
 
 // Modules: extra scripts injected into YouTube next to TizenTube.
 //
-//   - Screen Time (built in): "off", the copy bundled into the .wgt, or a
-//     release from this repo on GitHub (tag screentime-vX.Y.Z, asset
-//     screentime.js; "latest" or a pinned version), cached on the TV.
+//   - Built in (Screen Time, Math Tube): "off", the copy bundled into the
+//     .wgt, or a release from this repo on GitHub (tag <id>-vX.Y.Z, asset
+//     <id>.js; "latest" or a pinned version), cached on the TV.
 //   - Custom modules: a direct https URL to a .js file, downloaded on every
 //     launch so edits arrive, with the last good copy kept for offline use.
 //
-// Like the TizenTube source, nothing here fails the launch: Screen Time falls
-// back to the cache, then to the bundled copy; a custom module that cannot be
+// Like the TizenTube source, nothing here fails the launch: a built-in module
+// falls back to the cache, then to the bundled copy; a custom module that cannot be
 // loaded is skipped. Each result carries a `warning` that says so. One module
 // failing, in whatever way, never takes another one with it.
 //
 // Unlike the TizenTube download, these do not retry without TLS verification
-// when the certificate cannot be checked (strictTls): the digest of a Screen
-// Time release comes over the same connection as the file, and a custom
+// when the certificate cannot be checked (strictTls): the digest of a
+// release comes over the same connection as the file, and a custom
 // module has no digest at all, so the certificate is all that vouches for
 // code that will run in the YouTube page. A TV with root certificates too
-// old for GitHub keeps the bundled Screen Time.
+// old for GitHub keeps the bundled copies.
 
 var fs = require('fs');
 var path = require('path');
@@ -27,8 +27,12 @@ var fetchLite = require('@tizen-toolbox/fetch-lite');
 var scripts = require('./scripts');
 
 var REPO = 'alfrededison/tizen-ytmod';
-var TAG_RE = /^screentime-v(\d+\.\d+\.\d+)$/;
-var ASSET = 'screentime.js';
+// In injection order. host and api are the names, on the YouTube page, of what
+// the service leaves for the module and of what the module offers the service.
+var BUILT_IN = [
+    { id: 'screentime', name: 'Screen Time', host: '__ytmodHost', api: '__ytmodScreenTime' },
+    { id: 'math-tube', name: 'Math Tube', host: '__ytmodMathHost', api: '__ytmodMathTube' }
+];
 var MAX_CUSTOM = 10;
 var MAX_CUSTOM_BYTES = 5 * 1024 * 1024;
 
@@ -38,14 +42,19 @@ function httpError(status, message) {
     return e;
 }
 
-// ---- Screen Time ---------------------------------------------------------------
+function builtIn(id) {
+    for (var i = 0; i < BUILT_IN.length; i++) if (BUILT_IN[i].id === id) return BUILT_IN[i];
+    return null;
+}
 
-function readBundled(bundledDir) {
+// ---- built-in modules ------------------------------------------------------------
+
+function readBundled(id, bundledDir) {
     if (!bundledDir) return null;
-    var file = path.join(bundledDir, 'screentime.js');
+    var file = path.join(bundledDir, id + '.js');
     if (!fs.existsSync(file)) return null;
     var meta = {};
-    try { meta = JSON.parse(fs.readFileSync(path.join(bundledDir, 'screentime.meta.json'), 'utf8')); } catch (e) { /* optional */ }
+    try { meta = JSON.parse(fs.readFileSync(path.join(bundledDir, id + '.meta.json'), 'utf8')); } catch (e) { /* optional */ }
     return { code: fs.readFileSync(file, 'utf8'), version: meta.version || '?' };
 }
 
@@ -68,17 +77,20 @@ function writeCache(cacheDir, name, code) {
     } catch (e) { /* cache is best effort */ }
 }
 
-function newestCachedVersion(cacheDir) {
+function cacheName(id, version) { return id + '-' + version + '.js'; }
+
+function newestCachedVersion(id, cacheDir) {
     if (!cacheDir || !fs.existsSync(cacheDir)) return null;
     var versions = fs.readdirSync(cacheDir).map(function (n) {
-        var m = /^screentime-(\d+\.\d+\.\d+)\.js$/.exec(n);
-        return m ? m[1] : null;
+        var m = /-(\d+\.\d+\.\d+)\.js$/.exec(n);
+        return m && n === cacheName(id, m[1]) ? m[1] : null;
     }).filter(Boolean).sort(scripts.compareVersions);
     return versions.length ? versions[versions.length - 1] : null;
 }
 
-// Published Screen Time releases, newest first: [{ version, url, digest }].
-function listReleases(log) {
+// The module's published releases, newest first: [{ version, url, digest }].
+function listReleases(id, log) {
+    var tag = new RegExp('^' + id + '-v(\\d+\\.\\d+\\.\\d+)$');
     var url = fetchLite.githubApi('/repos/' + REPO + '/releases?per_page=100');
     return fetchLite.download(url, { accept: 'application/vnd.github+json', timeoutMs: 20000, strictTls: true }, log).then(function (buf) {
         var releases = JSON.parse(buf.toString('utf8'));
@@ -86,11 +98,11 @@ function listReleases(log) {
         var out = [];
         for (var i = 0; i < releases.length; i++) {
             var r = releases[i];
-            var m = TAG_RE.exec(r.tag_name || '');
+            var m = tag.exec(r.tag_name || '');
             if (!m || r.draft || r.prerelease) continue;
             var assets = r.assets || [];
             for (var j = 0; j < assets.length; j++) {
-                if (assets[j].name === ASSET) {
+                if (assets[j].name === id + '.js') {
                     out.push({ version: m[1], url: assets[j].browser_download_url, digest: assets[j].digest || null });
                     break;
                 }
@@ -100,9 +112,9 @@ function listReleases(log) {
     });
 }
 
-function listVersions(opts) {
+function listVersions(id, opts) {
     opts = opts || {};
-    return listReleases(opts.log).then(function (releases) {
+    return listReleases(id, opts.log).then(function (releases) {
         var versions = releases.map(function (r) { return r.version; });
         return { latest: versions[0] || null, versions: versions.slice(0, opts.limit || 15) };
     });
@@ -115,34 +127,35 @@ function digestMatches(buf, digest) {
     return crypto.createHash('sha256').update(buf).digest('hex') === m[1].toLowerCase();
 }
 
-function screenTime(version, code, from, warning) {
+function loaded(mod, version, code, from, warning) {
     var suffix = from === 'bundled' ? ' (bundled)' : from === 'cache' ? ' (GitHub, cached)' : ' (GitHub)';
-    return { id: 'screentime', label: 'Screen Time ' + version + suffix, version: version, from: from, code: code, warning: warning || null };
+    return { id: mod.id, label: mod.name + ' ' + version + suffix, version: version, from: from, code: code, warning: warning || null };
 }
 
 // setting: { source: 'off' | 'bundled' | 'github', version: 'latest' | 'x.y.z' }
 // Resolves null when off. Never rejects: a child must not get an unlimited
 // YouTube because a cache file could not be read.
-function resolveScreenTime(setting, ctx) {
+function resolveBuiltIn(id, setting, ctx) {
+    var mod = builtIn(id);
     if (!setting || setting.source === 'off') return Promise.resolve(null);
     return Promise.resolve().then(function () {
-        return resolveScreenTimeFrom(setting, ctx);
+        return resolveBuiltInFrom(mod, setting, ctx);
     }).catch(function (err) {
-        var why = 'Screen Time could not be loaded as configured (' + err.message + ')';
+        var why = mod.name + ' could not be loaded as configured (' + err.message + ')';
         try {
-            var bundled = readBundled(ctx.bundledDir);
-            if (bundled) return screenTime(bundled.version, bundled.code, 'bundled', why + '; using the bundled ' + bundled.version);
+            var bundled = readBundled(id, ctx.bundledDir);
+            if (bundled) return loaded(mod, bundled.version, bundled.code, 'bundled', why + '; using the bundled ' + bundled.version);
         } catch (e) { why += '; the bundled copy is unreadable too (' + e.message + ')'; }
-        return { id: 'screentime', label: 'Screen Time', code: null, warning: why };
+        return { id: mod.id, label: mod.name, code: null, warning: why };
     });
 }
 
-function resolveScreenTimeFrom(setting, ctx) {
-    var bundled = readBundled(ctx.bundledDir);
+function resolveBuiltInFrom(mod, setting, ctx) {
+    var bundled = readBundled(mod.id, ctx.bundledDir);
 
     function fromBundled(why) {
-        if (bundled) return screenTime(bundled.version, bundled.code, 'bundled', why ? why + '; using the bundled ' + bundled.version : null);
-        return { id: 'screentime', label: 'Screen Time', code: null, warning: (why ? why + '; ' : '') + 'this package has no bundled Screen Time' };
+        if (bundled) return loaded(mod, bundled.version, bundled.code, 'bundled', why ? why + '; using the bundled ' + bundled.version : null);
+        return { id: mod.id, label: mod.name, code: null, warning: (why ? why + '; ' : '') + 'this package has no bundled ' + mod.name };
     }
 
     if (setting.source !== 'github') return Promise.resolve(fromBundled());
@@ -150,30 +163,30 @@ function resolveScreenTimeFrom(setting, ctx) {
     var wanted = setting.version && setting.version !== 'latest' ? setting.version : 'latest';
     if (wanted !== 'latest') {
         // A pinned version never changes: no need to ask GitHub once it is here.
-        var pinned = readCache(ctx.cacheDir, 'screentime-' + wanted + '.js');
-        if (pinned) return Promise.resolve(screenTime(wanted, pinned, 'cache'));
+        var pinned = readCache(ctx.cacheDir, cacheName(mod.id, wanted));
+        if (pinned) return Promise.resolve(loaded(mod, wanted, pinned, 'cache'));
     }
 
-    return listReleases(ctx.log).then(function (releases) {
+    return listReleases(mod.id, ctx.log).then(function (releases) {
         var release = null;
         for (var i = 0; i < releases.length; i++) {
             if (wanted === 'latest' || releases[i].version === wanted) { release = releases[i]; break; }
         }
         if (!release) throw new Error(wanted === 'latest' ? 'no release found' : 'version ' + wanted + ' is not released');
-        var cached = readCache(ctx.cacheDir, 'screentime-' + release.version + '.js');
-        if (cached) return screenTime(release.version, cached, 'cache');
-        if (ctx.log) ctx.log('Downloading Screen Time ' + release.version + ' from GitHub');
+        var cached = readCache(ctx.cacheDir, cacheName(mod.id, release.version));
+        if (cached) return loaded(mod, release.version, cached, 'cache');
+        if (ctx.log) ctx.log('Downloading ' + mod.name + ' ' + release.version + ' from GitHub');
         return fetchLite.download(release.url, { timeoutMs: 30000, maxBytes: MAX_CUSTOM_BYTES, strictTls: true }, ctx.log).then(function (buf) {
             if (!digestMatches(buf, release.digest)) throw new Error('integrity check failed for ' + release.version);
             var code = buf.toString('utf8');
-            writeCache(ctx.cacheDir, 'screentime-' + release.version + '.js', code);
-            return screenTime(release.version, code, 'github');
+            writeCache(ctx.cacheDir, cacheName(mod.id, release.version), code);
+            return loaded(mod, release.version, code, 'github');
         });
     }).catch(function (err) {
-        var why = 'Could not fetch Screen Time ' + wanted + ' from GitHub (' + err.message + ')';
-        var fallback = wanted === 'latest' ? newestCachedVersion(ctx.cacheDir) : null;
+        var why = 'Could not fetch ' + mod.name + ' ' + wanted + ' from GitHub (' + err.message + ')';
+        var fallback = wanted === 'latest' ? newestCachedVersion(mod.id, ctx.cacheDir) : null;
         if (fallback) {
-            return screenTime(fallback, readCache(ctx.cacheDir, 'screentime-' + fallback + '.js'), 'cache', why + '; using the cached ' + fallback);
+            return loaded(mod, fallback, readCache(ctx.cacheDir, cacheName(mod.id, fallback)), 'cache', why + '; using the cached ' + fallback);
         }
         return fromBundled(why);
     });
@@ -232,12 +245,12 @@ function resolveCustom(entry, ctx) {
     });
 }
 
-// settings: { screentime: {...}, custom: [{ id, url, enabled }] }
+// settings: { screentime: {...}, 'math-tube': {...}, custom: [{ id, url, enabled }] }
 // ctx: { bundledDir, cacheDir, log }
 // Resolves the modules in injection order: [{ id, label, code | null, warning }].
 function resolveModules(settings, ctx) {
     settings = settings || {};
-    var jobs = [resolveScreenTime(settings.screentime, ctx)];
+    var jobs = BUILT_IN.map(function (mod) { return resolveBuiltIn(mod.id, settings[mod.id], ctx); });
     var custom = settings.custom || [];
     for (var i = 0; i < custom.length; i++) {
         if (custom[i].enabled) jobs.push(resolveCustom(custom[i], ctx));
@@ -247,10 +260,12 @@ function resolveModules(settings, ctx) {
 
 module.exports = {
     REPO: REPO,
+    BUILT_IN: BUILT_IN,
+    builtIn: builtIn,
     MAX_CUSTOM: MAX_CUSTOM,
     readBundled: readBundled,
     listVersions: listVersions,
-    resolveScreenTime: resolveScreenTime,
+    resolveBuiltIn: resolveBuiltIn,
     resolveModules: resolveModules,
     validateUrl: validateUrl,
     customId: customId,

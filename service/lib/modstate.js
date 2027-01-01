@@ -1,13 +1,14 @@
 'use strict';
 
-// The service's copy of the Screen Time module's state (limits, PIN hash,
-// today's usage). The module owns it; the service only stores what the page
-// hands over, gives it back on the next launch, and checks the parent PIN so
-// the launcher cannot be used to switch the module off.
+// The service's copy of a built-in module's state (limits, PIN hash, usage).
+// The module owns it; the service only stores what the page hands over, gives
+// it back on the next launch, and checks the parent PIN so the launcher cannot
+// be used to switch the module off.
 
 var fs = require('fs');
 var path = require('path');
 var crypto = require('crypto');
+var modulesLib = require('./modules');
 
 var MAX_BYTES = 64 * 1024;
 var PIN_TRIES = 5;
@@ -18,7 +19,7 @@ function sha256(text) {
     return crypto.createHash('sha256').update(text, 'utf8').digest('hex');
 }
 
-// PIN hash scheme 1, the same as modules/screentime/src/core.js.
+// PIN hash scheme 1, the same as modules/shared/base.js.
 function hashPin(pin, salt) {
     var h = sha256(salt + ':' + pin);
     for (var i = 0; i < PIN_ROUNDS; i++) h = sha256(h + salt);
@@ -32,14 +33,16 @@ function sameText(a, b) {
     return crypto.timingSafeEqual ? crypto.timingSafeEqual(x, y) : String(a) === String(b);
 }
 
+// opts: { id: the module's (default 'screentime'), now }
 function createModState(dataDir, opts) {
     opts = opts || {};
     var now = opts.now || Date.now;
-    var file = dataDir ? path.join(dataDir, 'screentime-state.json') : null;
+    var id = opts.id || 'screentime';
+    var file = dataDir ? path.join(dataDir, id + '-state.json') : null;
     // Our own count of wrong PINs, in its own file: the state file is the
     // page's and is replaced whenever the page saves. Kept on disk so that
     // restarting the service is not a way to get five more tries.
-    var lockFile = dataDir ? path.join(dataDir, 'screentime-pinlock.json') : null;
+    var lockFile = dataDir ? path.join(dataDir, id + '-pinlock.json') : null;
     var memory;             // undefined until read
     var fails = 0;
     var lockedUntil = 0;
@@ -130,4 +133,11 @@ function createModState(dataDir, opts) {
     };
 }
 
-module.exports = { createModState: createModState, hashPin: hashPin };
+// { <id>: the state of that built-in module }
+function createModStates(dataDir) {
+    var all = {};
+    modulesLib.BUILT_IN.forEach(function (mod) { all[mod.id] = createModState(dataDir, { id: mod.id }); });
+    return all;
+}
+
+module.exports = { createModState: createModState, createModStates: createModStates, hashPin: hashPin };

@@ -352,6 +352,7 @@
             skipBreak: skipBreak,
             setConfig: setConfig,
             setPin: pins.set,
+            adoptPin: pins.adopt,
             checkPin: pins.check,
             hasPin: pins.has,
             config: function () { return s.config; },

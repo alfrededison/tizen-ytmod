@@ -13,6 +13,9 @@
     // How long "5 minutes" and the reason for the grace stay up. Counted in ticks
     // (seconds), not by the clock, which someone may set back meanwhile.
     var HEADS_UP_TICKS = 8;
+    // The other built-in module, modules/math-tube.
+    var MATH_TUBE = '__ytmodMathTube';
+    var MATH_TUBE_STORAGE = 'ytmod.mathtube.v1';
 
     function start(win) {
         if (win.__ytmodScreenTime) return;
@@ -31,7 +34,8 @@
             strings: ST.strings,
             ui: { id: 'ytmod-screentime' },
             step: step,
-            settingsScreen: settingsScreen
+            settingsScreen: settingsScreen,
+            syncPin: syncPin
         });
         var ui = shell.ui;
         var t = shell.t;
@@ -112,6 +116,12 @@
         }
 
         // ---- screens ------------------------------------------------------------
+
+        // One PIN for a parent to remember: when Math Tube already has one, it
+        // is asked for instead of letting whoever sits there choose another.
+        function syncPin() {
+            if (!model.hasPin()) model.adoptPin(ST.shell.pinOf(win, MATH_TUBE, MATH_TUBE_STORAGE), now());
+        }
 
         function settingsScreen() {
             function minutes(n) { return t('min', { n: n }); }

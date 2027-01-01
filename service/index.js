@@ -7,7 +7,7 @@
 var path = require('path');
 var tv = require('./lib/tv');
 var storeLib = require('./lib/store');
-var createModState = require('./lib/modstate').createModState;
+var createModStates = require('./lib/modstate').createModStates;
 var createInjector = require('./lib/injector').createInjector;
 var createServer = require('./lib/server').createServer;
 
@@ -19,7 +19,7 @@ function bundledDir() {
     return process.env.TBOX_USERSCRIPT_DIR || path.resolve(__dirname, '..', '..', 'userscript');
 }
 
-// Tests and recordings run Screen Time's clock fast (TBOX_ST_CLOCK_SCALE=60
+// Tests and recordings run the built-in modules' clock fast (TBOX_ST_CLOCK_SCALE=60
 // turns a 15-minute session into 15 seconds); never set on a TV.
 function moduleClock() {
     var scale = Number(process.env.TBOX_ST_CLOCK_SCALE);
@@ -30,9 +30,9 @@ function moduleClock() {
 function start() {
     if (instance) return;
     var store = storeLib.createStore(storeLib.findDataDir(tv.packageId()));
-    var modState = createModState(store.dataDir);
-    var injector = createInjector({ tv: tv, store: store, modState: modState, bundledDir: bundledDir(), moduleClock: moduleClock() });
-    instance = createServer({ port: PORT, injector: injector, store: store, modState: modState, tv: tv, bundledDir: bundledDir() });
+    var modStates = createModStates(store.dataDir);
+    var injector = createInjector({ tv: tv, store: store, modStates: modStates, bundledDir: bundledDir(), moduleClock: moduleClock() });
+    instance = createServer({ port: PORT, injector: injector, store: store, modStates: modStates, tv: tv, bundledDir: bundledDir() });
     instance.listen('127.0.0.1');
     injector.log(store.dataDir ? 'Settings folder: ' + store.dataDir : 'No writable data folder; settings will not persist');
 }
