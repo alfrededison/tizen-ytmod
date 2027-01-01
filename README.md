@@ -58,7 +58,7 @@ Once Screen Time or Math Tube has a parent PIN, this screen asks for it: otherwi
 
 ### Screen Time
 
-Limits how long YouTube can be watched. Everything is set up **inside YouTube**: press the **YELLOW** button, or open YouTube's *Settings* and choose *Screen Time*. The first time, it asks you to choose a 4-digit parent PIN; until then nothing is limited.
+Limits how long YouTube can be watched. Everything is set up **inside YouTube**: press the **YELLOW** button (with Math Tube on as well, it lists both: choose *Screen Time*), or open YouTube's *Settings* and choose *Screen Time*. The first time, it asks you to choose a 4-digit parent PIN; until then nothing is limited.
 
 | The first time | Settings | Starting a session |
 | --- | --- | --- |
@@ -108,7 +108,7 @@ Stops YouTube every few minutes with a multiple-choice sum. The right answer sta
 | --- | --- | --- |
 | ![Math time! A sum with four answers to choose from](docs/screenshots/math-question.png) | ![Not quite! The right answer is marked, another sum is coming](docs/screenshots/math-wrong.png) | ![Math Tube settings: how often a question comes, and how hard](docs/screenshots/math-settings.png) |
 
-Set it up inside YouTube: open YouTube's *Settings* and choose *Math Tube*. With Screen Time switched off, the **YELLOW** button opens it too.
+Set it up inside YouTube: press the **YELLOW** button and choose *Math Tube* from the list, or open YouTube's *Settings* and choose *Math Tube*. With Screen Time switched off there is no list: YELLOW opens Math Tube's settings. (Screen Time 0.3.1 and older, if you picked one of those from GitHub, know no list and open their own.)
 
 | Setting | What it does |
 | --- | --- |

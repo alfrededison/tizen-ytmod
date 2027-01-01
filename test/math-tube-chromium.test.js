@@ -159,7 +159,7 @@ test('Math Tube alone: YELLOW sets it up, with its own PIN', { skip }, async (t)
     assert.deepStrictEqual(saved.config, { every: 5, level: 3 });
 });
 
-test('with Screen Time: one PIN opens the settings of either', { skip }, async (t) => {
+test('with Screen Time: YELLOW lists both settings, and one PIN opens either', { skip }, async (t) => {
     // Screen Time is set up, Math Tube never was.
     const run = await runWith(t, '', {
         html: WATCH_PAGE, clock: { scale: 1, base: noon() },
@@ -168,10 +168,14 @@ test('with Screen Time: one PIN opens the settings of either', { skip }, async (
     if (!run) return;
     const page = await openPage(t, run.port);
     await page.until(MODE + ' === "off"');
-    await page.key(KEY.YELLOW, ...PIN);
+    await page.key(KEY.YELLOW);
+    const rows = '[].map.call(document.querySelectorAll("#ytmod-screentime .ytmod-st-item span:first-child"), function (e) { return e.textContent; })';
+    assert.deepStrictEqual(await page.evaluate(rows), ['Screen Time', 'Math Tube']);
+    await page.key(KEY.ENTER, ...PIN);
     assert.strictEqual(await page.evaluate(screenTime('title')), 'Screen Time settings');
-    await page.key(KEY.ESC);
-    await page.evaluate('window.__ytmodMathTube.openSettings(); 0');
+    await page.key(KEY.ESC, KEY.YELLOW, KEY.ESC);
+    assert.deepStrictEqual(await page.evaluate('[' + screenTime('title') + ', ' + math('title') + ']'), [null, null], 'BACK closes the list');
+    await page.key(KEY.YELLOW, KEY.DOWN, KEY.ENTER);
     assert.deepStrictEqual(await page.evaluate('[' + screenTime('title') + ', ' + math('title') + ']'), [null, 'Parent PIN']);
     await page.key(...PIN);
     assert.deepStrictEqual(await page.evaluate('[' + screenTime('title') + ', ' + math('title') + ']'), [null, 'Math Tube settings']);
@@ -187,7 +191,7 @@ test('with Screen Time: when only Math Tube has a PIN, Screen Time asks for that
     if (!run) return;
     const page = await openPage(t, run.port);
     await page.until(MODE + ' === "ok"');
-    await page.key(KEY.YELLOW);
+    await page.key(KEY.YELLOW, KEY.ENTER);
     assert.strictEqual(await page.evaluate(screenTime('title')), 'Parent PIN');
     await page.key(...PIN);
     assert.strictEqual(await page.evaluate(screenTime('title')), 'Screen Time settings');
@@ -220,6 +224,10 @@ test('with Screen Time: a question waits for an eye break, and stays under a loc
     const top = '(function () { var e = document.elementFromPoint(innerWidth / 2, innerHeight / 2); while (e && !/^ytmod-/.test(e.id)) e = e.parentNode; return e && e.id; })()';
     await page.until(top + ' === "ytmod-screentime"');
     assert.strictEqual(await page.evaluate(ST_FOCUS), '+5 minutes');
+    // Under the lock Math Tube's settings could not be used, so there is no list.
+    await page.key(KEY.YELLOW);
+    assert.strictEqual(await page.evaluate(screenTime('title')), 'Parent PIN');
+    await page.key(KEY.ESC);
     await page.key(KEY.DOWN, KEY.ENTER, ...PIN);
     await page.until(ST_MODE + ' === "ok" && ' + top + ' === "ytmod-mathtube"');
     await new Promise((r) => setTimeout(r, 700));

@@ -218,6 +218,28 @@
             if (model.hasPin()) askPin(o.settingsScreen); else choosePin(o.settingsScreen);
         }
 
+        // The modules on this page that have settings, in the order they were
+        // injected: [{ name, open() }]. Shared by all of them.
+        var withSettings = win.__ytmodSettings = win.__ytmodSettings || [];
+
+        // The YELLOW button: a list of the modules to set up, or straight to the
+        // settings when there is only one. The module injected first gets the key,
+        // so the list is its own. While its limit has the screen it takes every
+        // key, and another module's settings could be seen but not used.
+        function openFromButton() {
+            if (stack.length) return;
+            if (base || withSettings.length < 2) return openSettings();
+            push(menu({
+                title: function () { return t('settingsOf'); },
+                back: pop,
+                items: function () {
+                    return withSettings.map(function (m) {
+                        return { label: m.name, value: t('parentPin'), run: function () { pop(); m.open(); } };
+                    });
+                }
+            }));
+        }
+
         // ---- keys -------------------------------------------------------------------
 
         function swallow(e) {
@@ -246,7 +268,7 @@
                 var k = ST.ui.intent(code);
                 // Holding an arrow moves on; holding OK is one press.
                 if (!k || (repeat && k === 'ok')) return;
-                if (k === 'yellow') openSettings();
+                if (k === 'yellow') openFromButton();
                 else top().key(k);
                 refresh();
                 return;
@@ -266,6 +288,7 @@
         // listeners (the built-in modules are injected first), so nothing sees
         // a key we take.
         function listen() {
+            withSettings.push({ name: o.name, open: openNow });
             win.addEventListener('keydown', onKey, true);
             win.addEventListener('keyup', onKey, true);
             win.addEventListener('keypress', onKey, true);
