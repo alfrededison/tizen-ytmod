@@ -86,14 +86,15 @@ function createParentPin(modStates, dataDir, now) {
         });
     }
 
-    // { ok: true } or { ok: false, status, error }
+    // { ok: true } or { ok: false, status, error, and triesLeft or lockedSec for
+    // the launcher, which says it in the TV's language }
     function verify(pin) {
         var p = pins();
         if (!p.has()) return { ok: true };
         var result = p.check(pin, now());
         if (result.ok) return result;
-        if (result.lockedSec) return { ok: false, status: 429, error: 'Too many wrong PINs. Try again in ' + result.lockedSec + ' s.' };
-        return { ok: false, status: 403, error: 'Wrong PIN. ' + result.triesLeft + ' tries left.' };
+        if (result.lockedSec) return { ok: false, status: 429, lockedSec: result.lockedSec, error: 'Too many wrong PINs. Try again in ' + result.lockedSec + ' s.' };
+        return { ok: false, status: 403, triesLeft: result.triesLeft, error: 'Wrong PIN. ' + result.triesLeft + ' tries left.' };
     }
 
     // Returns false if it is not a PIN. The caller has checked the old one.

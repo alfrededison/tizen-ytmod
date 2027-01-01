@@ -86,12 +86,28 @@ test('launcher: the parent PIN is set, asked for, and changed in the Modules scr
     await page.key(KEY.DOWN);
     assert.match(await page.evaluate(PAD), /^The modules are protected/);
     await page.key(...digits('0000'));
-    await page.until(MESSAGE + ' === "Wrong PIN. 4 tries left."');
+    await page.until(MESSAGE + ' === "Wrong PIN · 4 tries left"');
     await page.key(...digits('1234'));
     await page.until(ROWS + '.length === 4');
     await page.key(KEY.DOWN, KEY.DOWN, KEY.DOWN, KEY.ENTER, ...digits('98769876'));
     await page.until(NOTE + ' === "PIN saved."');
     assert.deepStrictEqual([parentPin.verify('9876').ok, parentPin.verify('1234').ok], [true, false]);
+});
+
+test('launcher: what is wrong with a PIN is said in the TV\'s language', { skip }, async (t) => {
+    const l = await openLauncher(t);
+    if (!l) return;
+    const { page, parentPin } = l;
+    assert.strictEqual(parentPin.set('1234'), true);
+    await page.evaluate('window.beforeReload = true; location.reload(); 0');
+    await page.until('!window.beforeReload && ' + STARTED + ' && T.setLang("vi")');
+    await page.key(KEY.DOWN);
+    for (const left of [4, 3, 2, 1]) {
+        await page.key(...digits('0000'));
+        await page.until(MESSAGE + ' === "Sai PIN · còn ' + left + ' lần"');
+    }
+    await page.key(...digits('0000'));
+    await page.until('/^Sai quá nhiều lần. Thử lại sau (60|59) giây.$/.test(' + MESSAGE + ')');
 });
 
 test('launcher: a PIN answer that comes after BACK still shows on the list', { skip }, async (t) => {

@@ -51,6 +51,14 @@
         return String(s === null || s === undefined ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     }
 
+    // What the service answers is English; about the PIN it also says how things
+    // stand, for a text in the TV's language.
+    function errorText(data, status) {
+        if (data.lockedSec) return T('pinLocked', { n: data.lockedSec });
+        if (data.triesLeft) return T('pinWrong', { n: data.triesLeft });
+        return data.error || ('HTTP ' + status);
+    }
+
     function request(method, path, body, cb) {
         var xhr = new XMLHttpRequest();
         xhr.open(method, API + path, true);
@@ -60,7 +68,7 @@
             var data = {};
             try { data = JSON.parse(xhr.responseText); } catch (e) { /* empty */ }
             if (xhr.status >= 200 && xhr.status < 300) cb(null, data);
-            else cb(new Error(data.error || ('HTTP ' + xhr.status)), data);
+            else cb(new Error(errorText(data, xhr.status)), data);
         };
         xhr.onerror = function () { cb(new Error('Service not reachable')); };
         xhr.ontimeout = function () { cb(new Error('Service timed out')); };
