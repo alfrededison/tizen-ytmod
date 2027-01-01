@@ -1,5 +1,7 @@
 # YT Mod
 
+![YT Mod: Better for kids. Best for you. Ads blocked on the TV, with Screen Time, Math Tube and your own scripts as plugins](docs/screenshots/cover.png)
+
 YouTube's own TV web app (`https://www.youtube.com/tv`) with the [TizenTube](https://github.com/reisxd/TizenTube) userscript injected: ad blocking, SponsorBlock, DeArrow, speed control and the rest of TizenTube's settings. No TizenBrew, and no CDN at runtime.
 
 It also loads **modules** next to TizenTube: the built-in [Screen Time](#screen-time) (viewing limits for children) and [Math Tube](#math-tube) (a sum to solve every few minutes), and [your own scripts](#custom-modules).
