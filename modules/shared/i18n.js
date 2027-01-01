@@ -8,6 +8,7 @@
         en: {
             parentPin: 'parent PIN',
             settings: 'Settings…',
+            settingsOf: 'Settings',
             exit: 'Exit YouTube',
             pinTitle: 'Parent PIN',
             pinNew: 'Choose a 4-digit parent PIN',
@@ -25,6 +26,7 @@
         vi: {
             parentPin: 'PIN phụ huynh',
             settings: 'Cài đặt…',
+            settingsOf: 'Cài đặt',
             exit: 'Thoát YouTube',
             pinTitle: 'PIN phụ huynh',
             pinNew: 'Đặt PIN phụ huynh gồm 4 số',
