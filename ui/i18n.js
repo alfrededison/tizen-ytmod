@@ -15,6 +15,9 @@
             modulesHeading: 'Modules',
             modulesIntro: 'Extra scripts loaded into YouTube next to TizenTube. Screen Time limits how long YouTube can be watched, Math Tube asks a sum every few minutes; set them up inside YouTube with the YELLOW button.',
             addModule: '+ Add a module…',
+            windowMode: 'Open YouTube without restarting the app (trial)',
+            windowModeOn: 'On. YouTube opens in one go. The first time, you may have to sign in and set up TizenTube again; if it does not work on this TV, the app restarts as before.',
+            windowModeOff: 'Off. The app restarts once to open YouTube.',
             on: 'on',
             off: 'off',
             stIntro: 'Turn Screen Time off, use the copy that came with YT Mod, or pick a release from GitHub.',
@@ -47,6 +50,7 @@
             pinSaved: 'PIN saved.',
             pinNone: 'not set',
             pinChange: 'change',
+            pinIntroWindow: 'There is a parent PIN. Enter it once so that YouTube can open without restarting the app. BACK opens it the old way.',
             pinHint: '<b>▲▼◀▶</b> move · <b>OK</b> press · <b>BACK</b> cancel'
         },
         vi: {
@@ -58,6 +62,9 @@
             modulesHeading: 'Module',
             modulesIntro: 'Các script nạp thêm vào YouTube cùng TizenTube. Screen Time giới hạn giờ xem YouTube, Math Tube cứ vài phút hỏi một phép toán; cài đặt ngay trong YouTube bằng nút VÀNG.',
             addModule: '+ Thêm module…',
+            windowMode: 'Mở YouTube không khởi động lại app (thử nghiệm)',
+            windowModeOn: 'Đã bật. YouTube mở một lần là xong. Lần đầu có thể phải đăng nhập và chỉnh lại TizenTube; nếu TV không chạy được, app tự khởi động lại như cũ.',
+            windowModeOff: 'Đã tắt. App khởi động lại một lần để mở YouTube.',
             on: 'bật',
             off: 'tắt',
             stIntro: 'Tắt Screen Time, dùng bản đi kèm YT Mod, hoặc chọn một bản phát hành trên GitHub.',
@@ -90,6 +97,7 @@
             pinSaved: 'Đã lưu PIN.',
             pinNone: 'chưa đặt',
             pinChange: 'đổi',
+            pinIntroWindow: 'Đang có PIN phụ huynh. Nhập một lần để YouTube mở được mà không khởi động lại app. BACK để mở theo cách cũ.',
             pinHint: '<b>▲▼◀▶</b> di chuyển · <b>OK</b> bấm · <b>BACK</b> hủy'
         }
     };

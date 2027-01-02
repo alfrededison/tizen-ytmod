@@ -5,17 +5,13 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
 const storeLib = require('../service/lib/store');
 const { createModStates, createParentPin } = require('../service/lib/modstate');
 const modules = require('../service/lib/modules');
 const { createServer } = require('../service/lib/server');
-const { CHROME, launchChrome, openPage, KEY } = require('./lib/chromium');
+const { CHROME, launchChrome, launcherUrl, openPage, KEY } = require('./lib/chromium');
 
 const skip = !CHROME && 'no Chromium found';
-const UI = path.join(__dirname, '../ui');
 const digits = (s) => [...s].map((c) => KEY.d(Number(c)));
 const ROWS = '[].map.call(document.querySelectorAll("#settings:not(.hidden) .item"), function (e) { return [].map.call(e.children, function (c) { return c.textContent; }).filter(Boolean).join(": "); })';
 const FOCUS = '(document.querySelector("#settings:not(.hidden) .item.focus .name") || { textContent: null }).textContent';
@@ -35,13 +31,7 @@ async function openLauncher(t) {
     const api = createServer({ port: 0, injector, store, parentPin, tv: { platformVersion: () => '6.5', uiAppId: () => 'x' }, bundledDir: null });
     const port = await new Promise((r) => api.listen('127.0.0.1', r));
     t.after(() => api.close());
-    // The page as it is on the TV, a local file, but with this test's port.
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ui-'));
-    for (const f of fs.readdirSync(UI)) fs.copyFileSync(path.join(UI, f), path.join(dir, f));
-    const app = fs.readFileSync(path.join(UI, 'app.js'), 'utf8');
-    assert.ok(app.includes('http://127.0.0.1:8094'));
-    fs.writeFileSync(path.join(dir, 'app.js'), app.replace('http://127.0.0.1:8094', 'http://127.0.0.1:' + port));
-    const chrome = await launchChrome(t, 'file://' + path.join(dir, 'index.html'));
+    const chrome = await launchChrome(t, launcherUrl(port));
     if (!chrome.port) {
         t.skip('Chrome could not be started here');
         return null;
@@ -124,4 +114,24 @@ test('launcher: a PIN answer that comes after BACK still shows on the list', { s
     await page.key(KEY.ENTER, ...digits('77777777'), KEY.ESC);
     await page.until('/^The modules are protected/.test(' + PAD + ')');
     assert.strictEqual(parentPin.verify('5555').ok, true);
+});
+
+test('launcher: window mode asks for the PIN only where the launcher is not known, also before it has the settings', { skip }, async (t) => {
+    const l = await openLauncher(t);
+    if (!l) return;
+    const { page, store } = l;
+    const SCREEN = '(document.querySelector(".screen:not(.hidden)") || {}).id';
+    // Who sets the PIN here is known from then on.
+    await page.key(KEY.DOWN, KEY.DOWN, KEY.DOWN, KEY.DOWN, KEY.ENTER, ...digits('12341234'));
+    await page.until(NOTE + ' === "PIN saved."');
+    // The launcher still thinks it is debug mode.
+    store.set({ launch: 'window' });
+    await page.evaluate('var loads = []; var send = XMLHttpRequest.prototype.send; XMLHttpRequest.prototype.send = function (b) { this.addEventListener("load", function () { loads.push(this.status); }); send.call(this, b); }; 0');
+    await page.key(KEY.ESC, KEY.ENTER);
+    await new Promise((r) => setTimeout(r, 500));
+    assert.deepStrictEqual(await page.evaluate('[' + SCREEN + ', loads.indexOf(403)]'), ['loading', -1]);
+
+    // Without its key (YouTube's "Reset app") it is not.
+    await page.evaluate('localStorage.clear(); window.beforeReload = true; location.reload(); 0');
+    await page.until('!window.beforeReload && document.readyState === "complete" && /^There is a parent PIN/.test(' + PAD + ')');
 });

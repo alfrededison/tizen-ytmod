@@ -18,7 +18,7 @@ const cdp = require('../service/lib/cdp');
 const scripts = require('../service/lib/scripts');
 const storeLib = require('../service/lib/store');
 const modulesLib = require('../service/lib/modules');
-const { createModState, createModStates, createParentPin } = require('../service/lib/modstate');
+const { createModState, createModStates, createParentPin, createLauncherKey } = require('../service/lib/modstate');
 const { base: sharedBase } = require('../modules/shared/base.js');
 const { createInjector } = require('../service/lib/injector');
 const { createServer } = require('../service/lib/server');
@@ -348,10 +348,10 @@ test('npm source downloads, verifies and caches; offline falls back to cache the
 test('settings store sanitizes and persists; Screen Time is on by default', () => {
     const dir = tmpDir();
     const s = storeLib.createStore(dir);
-    assert.deepStrictEqual(s.get(), { source: 'bundled', version: 'latest', modules: DEFAULT_MODULES });
+    assert.deepStrictEqual(s.get(), { source: 'bundled', version: 'latest', launch: 'debug', modules: DEFAULT_MODULES });
     s.set({ source: 'npm', version: '1.15.1', evil: '$(x)' });
-    assert.deepStrictEqual(storeLib.createStore(dir).get(), { source: 'npm', version: '1.15.1', modules: DEFAULT_MODULES });
-    assert.deepStrictEqual(s.set({ source: 'url', version: '../../x' }), { source: 'bundled', version: 'latest', modules: DEFAULT_MODULES });
+    assert.deepStrictEqual(storeLib.createStore(dir).get(), { source: 'npm', version: '1.15.1', launch: 'debug', modules: DEFAULT_MODULES });
+    assert.deepStrictEqual(s.set({ source: 'url', version: '../../x' }), { source: 'bundled', version: 'latest', launch: 'debug', modules: DEFAULT_MODULES });
 });
 
 test('settings store: modules are sanitized and saved apart from the TizenTube source', () => {
@@ -788,16 +788,127 @@ test('local API: web pages are refused; launch answers before the debug relaunch
     assert.strictEqual((await call(port, 'GET', '/api/state', { origin: 'https://evil.example' })).status, 403);
     const st = await call(port, 'GET', '/api/state');
     assert.strictEqual(st.body.phase, 'idle');
-    assert.deepStrictEqual(st.body.settings, { source: 'bundled', version: 'latest', modules: DEFAULT_MODULES });
+    assert.deepStrictEqual(st.body.settings, { source: 'bundled', version: 'latest', launch: 'debug', modules: DEFAULT_MODULES });
 
     const saved = await call(port, 'POST', '/api/settings', { json: { source: 'npm', version: '1.15.1', modules: { screentime: { source: 'off' } } } });
-    assert.deepStrictEqual(saved.body.settings, { source: 'npm', version: '1.15.1', modules: DEFAULT_MODULES }, 'this route cannot touch the modules');
+    assert.deepStrictEqual(saved.body.settings, { source: 'npm', version: '1.15.1', launch: 'debug', modules: DEFAULT_MODULES }, 'this route cannot touch the modules');
 
     const launch = await call(port, 'POST', '/api/launch', { json: {} });
     assert.strictEqual(launch.status, 200);
     assert.strictEqual(launch.body.exit, true);
     await waitFor(() => inj.state.phase === 'running');
     assert.ok(dt.calls.some((c) => c.method === 'Page.navigate'));
+});
+
+// The local API in window mode, with both built-in modules.
+async function setupWindowMode(t, dataDir, savedPin) {
+    const store = storeLib.createStore(dataDir);
+    store.set({ launch: 'window' });
+    const modStates = createModStates(dataDir);
+    if (savedPin) modStates.screentime.save(JSON.stringify(stateWithPin(savedPin)));
+    const parentPin = createParentPin(modStates, dataDir);
+    const launcherKey = createLauncherKey(dataDir, parentPin);
+    const bundledDir = addModule(addScreenTime(makeBundledDir('1.15.2'), '0.1.0', 'window.__st = 1;'), 'math-tube', '0.3.0', 'window.__mt = 1;');
+    const { inj, sdbd } = await setupFlow(t, { store, modStates, parentPin, bundledDir, device: { developerMode: '0', developerIP: '', ip: '127.0.0.1' } });
+    const api = createServer({ port: 0, injector: inj, store, parentPin, launcherKey, tv: fakeTv(), bundledDir });
+    const port = await new Promise((r) => api.listen('127.0.0.1', r));
+    t.after(() => api.close());
+    return { inj, sdbd, store, modStates, parentPin, launcherKey, port, post: (p, json) => call(port, 'POST', p, { json }) };
+}
+
+test('window mode: the UI gets the scripts, needs no Developer Mode, and reports back with its token', async (t) => {
+    const dataDir = tmpDir();
+    const { inj, sdbd, modStates, parentPin, port, post } = await setupWindowMode(t, dataDir, '2580');
+
+    assert.strictEqual((await post('/api/settings', { launch: 'sideways' })).body.settings.launch, 'debug');
+    assert.strictEqual((await post('/api/settings', { launch: 'window' })).body.settings.launch, 'window');
+    assert.strictEqual(storeLib.createStore(dataDir).get().launch, 'window', 'kept on disk');
+    assert.strictEqual((await post('/api/window/result', { token: null, results: {} })).status, 409, 'nothing was launched yet');
+
+    // There is a PIN, so its hash only goes to a launcher that was let in with it.
+    const key = 'ab'.repeat(16);
+    for (const body of [{}, { key }, { key: 'x' }]) {
+        const refused = await post('/api/launch', body);
+        assert.deepStrictEqual([refused.status, refused.body.code, refused.body.window], [403, 'key', undefined]);
+    }
+    assert.strictEqual(inj.state.phase, 'idle', 'nothing was started');
+    const wrong = await post('/api/window/pair', { key, pin: '0000' });
+    assert.deepStrictEqual([wrong.status, wrong.body.code, wrong.body.triesLeft], [403, 'pin', 4]);
+    assert.strictEqual((await post('/api/launch', { key })).status, 403);
+    assert.strictEqual((await post('/api/window/pair', { key: 'x', pin: '2580' })).status, 400);
+    assert.strictEqual((await post('/api/window/pair', { key, pin: '2580' })).status, 200);
+
+    const launch = await post('/api/launch', { key });
+    assert.deepStrictEqual([launch.status, launch.body.exit], [200, false]);
+    const job = launch.body.window;
+    assert.strictEqual((await post('/api/launch', { key: 'cd'.repeat(16) })).status, 403, 'and this does not end the launch above');
+    assert.strictEqual(job.url, YT + '/tv');
+    assert.deepStrictEqual(job.scripts.map((s) => [s.id, s.hostName, s.api, s.required]), [
+        ['screentime', '__ytmodHost', '__ytmodScreenTime', true], ['math-tube', '__ytmodMathHost', '__ytmodMathTube', true], ['tizentube', undefined, undefined, true]
+    ], 'Screen Time first');
+    const hash = modStates.screentime.get().pin.hash;
+    assert.strictEqual(job.scripts[0].host.seed.pin.hash, hash, 'the page starts from the saved state');
+    assert.deepStrictEqual([job.scripts[1].host.seed, job.scripts[1].host.pin.pin.hash], [null, hash], 'and Math Tube knows the PIN');
+    assert.match(job.toast, /TizenTube 1\.15\.2 \(bundled\) \+ Screen Time 0\.1\.0 \(bundled\) \+ Math Tube 0\.3\.0/);
+    assert.deepStrictEqual(inj.state.steps.map((s) => s.key), ['script', 'inject']);
+    assert.ok(!JSON.stringify((await call(port, 'GET', '/api/state')).body).includes(job.token), 'the token is only for the launcher that asked');
+
+    // The states: only with the token, only if usable, and larger than other bodies may be.
+    const next = JSON.stringify(Object.assign(stateWithPin('1111', { pinAt: 5 }), { pad: '"'.repeat(20000) }));
+    assert.strictEqual((await post('/api/window/state', { token: 'x', id: 'math-tube', state: next })).status, 409);
+    assert.strictEqual((await post('/api/window/state', { token: job.token, id: 'math-tube', state: '[]' })).status, 400);
+    assert.strictEqual((await post('/api/window/state', { token: job.token, id: 'tizentube', state: next })).status, 400);
+    assert.strictEqual(parentPin.verify('2580').ok, true, 'nothing was changed by those');
+    assert.strictEqual((await post('/api/window/state', { token: job.token, id: 'math-tube', state: next })).status, 200);
+    assert.strictEqual(parentPin.verify('1111').ok, true);
+    assert.deepStrictEqual([modStates['math-tube'].get().pad.length, modStates.screentime.get().pin.hash], [20000, hash], 'each has its own');
+
+    assert.strictEqual((await post('/api/window/result', { token: job.token, results: { screentime: 'Error: st', 'math-tube': null, tizentube: null } })).status, 200);
+    assert.strictEqual(inj.state.phase, 'running');
+    assert.ok(inj.state.log.some((l) => /Module Screen Time.* threw: Error: st/.test(l.msg)));
+    await post('/api/window/result', { token: job.token, results: { screentime: null, 'math-tube': null, tizentube: 'TypeError: boom\n    at x' } });
+    assert.deepStrictEqual([inj.state.phase, inj.state.error], ['error', 'Userscript threw: TypeError: boom']);
+
+    // It did not work: the launcher asks for the other way, which needs Developer Mode.
+    await post('/api/window/result', { token: job.token, error: 'The TV did not open a window' });
+    const other = await post('/api/launch', { debug: true });
+    assert.strictEqual(other.status, 500);
+    assert.match(other.body.error, /Developer Mode must be ON/);
+    assert.ok(other.body.state.log.some((l) => /Own window: The TV did not open a window/.test(l.msg)), 'the first reason stays in the log');
+    assert.strictEqual((await post('/api/window/state', { token: job.token, id: 'screentime', state: '{}' })).status, 409, 'the old launch is over');
+    assert.strictEqual(sdbd.commands.length, 0, 'sdbd was never asked');
+});
+
+test('window mode: only who knew the PIN when it was set or entered is known, not who asked last before', async (t) => {
+    const [mine, other] = ['aa'.repeat(16), 'bb'.repeat(16)];
+    const dataDir = tmpDir();
+    const w = await setupWindowMode(t, dataDir);
+    const launchStatus = async (key) => (await w.post('/api/launch', { key })).status;
+
+    // Without a PIN anyone may launch, and "pairing" leaves nothing behind.
+    assert.strictEqual(await launchStatus(other), 200);
+    assert.strictEqual((await w.post('/api/window/pair', { key: other, pin: '0000' })).status, 200);
+    const job = (await w.post('/api/launch', { key: mine })).body.window;
+    assert.strictEqual(fs.existsSync(path.join(dataDir, 'launcher-key.json')), false);
+
+    // The PIN is set in YouTube, in the window `mine` opened.
+    await w.post('/api/window/state', { token: job.token, id: 'math-tube', state: JSON.stringify(stateWithPin('2580', { pinAt: 5 })) });
+    assert.strictEqual(w.parentPin.has(), true);
+    assert.deepStrictEqual([await launchStatus(other), await launchStatus(mine)], [403, 200]);
+    assert.strictEqual(createLauncherKey(dataDir, w.parentPin).knows(mine), true, 'remembered over a restart');
+    assert.ok(!fs.readFileSync(path.join(dataDir, 'launcher-key.json'), 'utf8').includes(mine), 'only its hash is stored');
+
+    // Another one that sets a new PIN had to know the old one.
+    assert.strictEqual((await w.post('/api/modules/pin', { key: other, pin: '0000', newPin: '1470' })).status, 403);
+    assert.strictEqual(await launchStatus(other), 403);
+    assert.strictEqual((await w.post('/api/modules/pin', { key: other, pin: '2580', newPin: '1470' })).status, 200);
+    assert.deepStrictEqual([await launchStatus(other), await launchStatus(mine)], [200, 403]);
+
+    // A PIN set in debug mode: nobody here was part of it.
+    const d = await setupWindowMode(t, tmpDir());
+    await d.post('/api/window/pair', { key: other, pin: '' });
+    d.modStates.screentime.save(JSON.stringify(stateWithPin('2580')));
+    assert.strictEqual((await d.post('/api/launch', { key: other })).status, 403);
 });
 
 test('local API: modules can be changed freely until there is a PIN, then only with it', async (t) => {

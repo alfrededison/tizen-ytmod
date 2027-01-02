@@ -5,6 +5,9 @@
  * the service relaunches it in debug mode and navigates it to YouTube TV.
  * Debug relaunch: this page loads again for a moment; the state says
  * "debugging"/"connecting", so it just shows "Starting YouTube…".
+ * Window mode (a setting): the service answers with the scripts instead, and
+ * this page stays and opens YouTube in a window of its own (ytwindow.js). If
+ * that does not work on this TV, it launches the normal way.
  *
  * Two settings screens, one key each on the splash:
  *   ▲ / GREEN  where TizenTube comes from
@@ -28,6 +31,7 @@
         { id: 'screentime', name: 'Screen Time', intro: 'stIntro' },
         { id: 'math-tube', name: 'Math Tube', intro: 'mtIntro' }
     ];
+    var LAUNCHER_KEY = 'ytmod.launcher.key';
 
     var screen = null;
     var splashTimer = null;
@@ -43,6 +47,9 @@
     var modPin = null;          // the parent PIN, once entered for the Modules screens
     var adding = false;
     var lastState = null;
+    var youtube = null;         // window mode: the running YtWindow
+    var modeItem = null;        // the row that switches window mode, as last built
+    var launcherKey = null;
     var T = window.T;
 
     function $(id) { return document.getElementById(id); }
@@ -288,14 +295,32 @@
     var SOURCE_HEADING = 'Userscript source';
     var SOURCE_INTRO = 'Pick which TizenTube build to inject. "Bundled" always works offline; npm versions are downloaded once and cached.';
 
+    // Switches between the two ways to open YouTube.
+    function launchModeItem() {
+        function tag() { return lastState && lastState.settings.launch === 'window' ? T('on') : T('off'); }
+        var item = { label: T('windowMode'), tag: tag() };
+        item.run = function () {
+            var on = lastState && lastState.settings.launch === 'window';
+            request('POST', '/api/settings', { launch: on ? 'debug' : 'window' }, function (err, res) {
+                if (!err && lastState) lastState.settings = res.settings;
+                // The list may have been rebuilt meanwhile, with the npm versions.
+                modeItem.tag = tag();
+                if (settingsItems.indexOf(modeItem) === -1 || screen !== 'settings') return;
+                renderSettings(esc(err ? err.message : T(on ? 'windowModeOff' : 'windowModeOn')));
+            });
+        };
+        modeItem = item;
+        return item;
+    }
+
     function openSettings() {
         settingsFocus = 0;
-        var token = setList(SOURCE_HEADING, SOURCE_INTRO, [{ label: '▶  Start YouTube', action: 'start' }], 'Loading versions from npm…', startSplash);
+        var token = setList(SOURCE_HEADING, SOURCE_INTRO, [{ label: '▶  Start YouTube', action: 'start' }, launchModeItem()], 'Loading versions from npm…', startSplash);
         request('GET', '/api/versions', null, function (err, v) {
             if (token !== listToken) return;
             v = v || {};
             var current = (lastState && lastState.settings) || { source: 'bundled', version: 'latest' };
-            var items = [{ label: '▶  Start YouTube', action: 'start' }];
+            var items = [{ label: '▶  Start YouTube', action: 'start' }, launchModeItem()];
             items.push({ label: 'Bundled', tag: v.bundled ? 'TizenTube ' + v.bundled + ' · offline' : 'offline', settings: { source: 'bundled', version: 'latest' }, current: current.source !== 'npm' });
             items.push({ label: 'Latest from npm', tag: v.latest ? 'now ' + v.latest : '', settings: { source: 'npm', version: 'latest' }, current: current.source === 'npm' && current.version === 'latest' });
             var versions = v.versions || [];
@@ -310,7 +335,13 @@
 
     function openModules() {
         settingsFocus = 0;
-        if (moduleSettings().locked && modPin === null) return askPin();
+        if (moduleSettings().locked && modPin === null) {
+            return askPin('pinIntro', '/api/modules/unlock', {}, startSplash, function (pin, res) {
+                modPin = pin;
+                if (lastState) lastState.moduleSettings = res.modules;
+                showModules();
+            });
+        }
         showModules();
     }
 
@@ -331,7 +362,7 @@
                     choosePin(row);
                     return PinPad.error(T('pinMismatch'));
                 }
-                request('POST', '/api/modules/pin', { pin: modPin, newPin: first }, function (err, res) {
+                request('POST', '/api/modules/pin', { pin: modPin, newPin: first, key: key() }, function (err, res) {
                     if (!err) {
                         modPin = first;
                         if (lastState) lastState.moduleSettings = res.modules;
@@ -346,14 +377,14 @@
         });
     }
 
-    function askPin() {
-        openPad('pinIntro', startSplash, function (pin) {
-            request('POST', '/api/modules/unlock', { pin: pin }, function (err, res) {
-                if (screen !== 'pin') return;
+    // POSTs body with the PIN that is entered, until it is right.
+    function askPin(intro, path, body, onCancel, onRight) {
+        var token = openPad(intro, onCancel, function (pin) {
+            body.pin = pin;
+            request('POST', path, body, function (err, res) {
+                if (screen !== 'pin' || token !== padToken) return;
                 if (err) return PinPad.error(err.message);
-                modPin = pin;
-                if (lastState) lastState.moduleSettings = res.modules;
-                showModules();
+                onRight(pin, res);
             });
         });
     }
@@ -518,16 +549,70 @@
 
     // ---- flow --------------------------------------------------------------------
 
-    function launch() {
+    // Tells the service that this is the YT Mod launcher and not another app:
+    // only this app can read its own storage.
+    function key() {
+        if (launcherKey) return launcherKey;
+        try { launcherKey = localStorage.getItem(LAUNCHER_KEY); } catch (e) { /* no storage: a new one each time */ }
+        if (!/^[0-9a-f]{32}$/.test(launcherKey || '')) {
+            var bytes = crypto.getRandomValues(new Uint8Array(16));
+            launcherKey = '';
+            for (var i = 0; i < bytes.length; i++) launcherKey += (bytes[i] < 16 ? '0' : '') + bytes[i].toString(16);
+        }
+        keepKey();
+        return launcherKey;
+    }
+
+    function keepKey() {
+        try { localStorage.setItem(LAUNCHER_KEY, launcherKey); } catch (e) { /* no storage */ }
+    }
+
+    // Always with the key: the settings may not have arrived yet, and only the
+    // service knows for sure which way it is.
+    function launch() { launchWith({ key: key() }); }
+
+    // The service does not know this launcher (yet), and there is a PIN.
+    function pairLauncher() {
+        askPin('pinIntroWindow', '/api/window/pair', { key: key() }, function () { launchWith({ debug: true }); }, launch);
+    }
+
+    function launchWith(options) {
         showLoading('Checking setup…');
-        request('POST', '/api/launch', {}, function (err, res) {
+        request('POST', '/api/launch', options, function (err, res) {
             if (err) {
                 if (res && res.state) lastState = res.state;
+                if (res && res.code === 'key') return pairLauncher();
                 return showStatus(lastState, lastState && lastState.phase === 'error' ? null : err.message);
             }
             showLoading('Starting YouTube…');
+            if (res.window) return openInWindow(res.window);
             // The service relaunches this app in debug mode once it has exited.
             setTimeout(exitApp, 150);
+        });
+    }
+
+    function openInWindow(job) {
+        function report(path, body) {
+            body.token = job.token;
+            request('POST', path, body, function () { /* the service logs what it refuses */ });
+        }
+        if (youtube) youtube.stop();
+        youtube = window.YtWindow.start(job, {
+            opened: function () { show('youtube'); },
+            result: function (results) { report('/api/window/result', { results: results }); },
+            state: function (id, json, retry) {
+                // YouTube's "Reset app" empties the storage it shares with this page.
+                keepKey();
+                request('POST', '/api/window/state', { token: job.token, id: id, state: json }, function (err, res) {
+                    if (err && !res) retry();
+                });
+            },
+            closed: exitApp,
+            failed: function (message) {
+                youtube = null;
+                // In the log first: the status screen shows it if the other way fails too.
+                request('POST', '/api/window/result', { token: job.token, error: message }, function () { launchWith({ debug: true }); });
+            }
         });
     }
 

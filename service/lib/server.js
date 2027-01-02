@@ -26,6 +26,8 @@ function createServer(opts) {
     var store = opts.store;
     var tv = opts.tv;
     var parentPin = opts.parentPin || modstate.createParentPin(modstate.createModStates(null));
+    var launcherKey = opts.launcherKey || modstate.createLauncherKey(null, parentPin);
+    var windowKey = null;       // the launcher's of the current window-mode launch
     var port = opts.port === undefined ? 8094 : opts.port;
 
     function send(res, status, body) {
@@ -37,13 +39,13 @@ function createServer(opts) {
         res.end(JSON.stringify(body));
     }
 
-    function readJson(req) {
+    function readJson(req, maxBytes) {
         return new Promise(function (resolve, reject) {
             var s = '';
             req.setEncoding('utf8');
             req.on('data', function (c) {
                 s += c;
-                if (s.length > 16384) { reject(Object.assign(new Error('Body too large'), { status: 413 })); req.destroy(); }
+                if (s.length > (maxBytes || 16384)) { reject(Object.assign(new Error('Body too large'), { status: 413 })); req.destroy(); }
             });
             req.on('end', function () {
                 if (!s) return resolve({});
@@ -87,9 +89,13 @@ function createServer(opts) {
     }
 
     function requirePin(body) {
-        var r = parentPin.verify(body && body.pin);
+        checkPin(parentPin.verify(body && body.pin));
+    }
+
+    // r: the answer of parentPin.verify()
+    function checkPin(r) {
         if (r.ok) return;
-        var e = fail(r.status, r.error, 'pin');
+        var e = fail(r.status, r.error, r.status === 400 ? null : 'pin');
         e.triesLeft = r.triesLeft;
         e.lockedSec = r.lockedSec;
         throw e;
@@ -165,13 +171,42 @@ function createServer(opts) {
         if (req.method === 'GET' && urlPath === '/api/state') {
             p = Promise.resolve(stateBody());
         } else if (req.method === 'POST' && urlPath === '/api/launch') {
-            // Answer as soon as the checks pass so the UI can exit; the debug
-            // relaunch needs the UI to be gone.
-            p = injector.prepare().then(function () {
-                setTimeout(function () {
-                    injector.launchDebug().catch(function () { /* recorded in state */ });
-                }, 0);
-                return { ok: true, exit: true, state: stateBody() };
+            p = readJson(req).then(function (body) {
+                // body.debug: window mode did not work out, use the other way.
+                if (store.get().launch === 'window' && !body.debug) {
+                    if (!launcherKey.knows(body.key)) throw fail(403, 'Enter the parent PIN to open YouTube in the app\'s own window', 'key');
+                    return injector.prepare(true).then(function () {
+                        windowKey = body.key;
+                        return { ok: true, exit: false, window: injector.windowLaunch() };
+                    });
+                }
+                // Answer as soon as the checks pass so the UI can exit; the debug
+                // relaunch needs the UI to be gone.
+                return injector.prepare().then(function () {
+                    setTimeout(function () {
+                        injector.launchDebug().catch(function () { /* recorded in state */ });
+                    }, 0);
+                    return { ok: true, exit: true, state: stateBody() };
+                });
+            });
+        } else if (req.method === 'POST' && urlPath === '/api/window/pair') {
+            p = readJson(req).then(function (body) {
+                checkPin(launcherKey.pair(body.key, body.pin));
+                return { ok: true };
+            });
+        } else if (req.method === 'POST' && urlPath === '/api/window/result') {
+            p = readJson(req).then(function (body) {
+                injector.windowResult(body);
+                return { ok: true };
+            });
+        } else if (req.method === 'POST' && urlPath === '/api/window/state') {
+            // The state is JSON inside JSON, so its quotes take two characters.
+            p = readJson(req, 160 * 1024).then(function (body) {
+                var hadPin = parentPin.has();
+                injector.windowState(body);
+                // Just set in the window this launcher opened.
+                if (!hadPin && parentPin.has()) launcherKey.remember(windowKey);
+                return { ok: true };
             });
         } else if (req.method === 'POST' && urlPath === '/api/reset') {
             injector.reset();
@@ -186,9 +221,9 @@ function createServer(opts) {
             });
         } else if (req.method === 'POST' && urlPath === '/api/settings') {
             p = readJson(req).then(function (body) {
-                // Only the TizenTube source: modules have their own, PIN-checked routes.
-                var saved = store.set({ source: body.source, version: body.version });
-                injector.log('Settings: ' + (saved.source === 'npm' ? 'npm ' + saved.version : 'bundled'));
+                // Not the modules: they have their own, PIN-checked routes.
+                var saved = store.set({ source: body.source, version: body.version, launch: body.launch });
+                injector.log('Settings: ' + (saved.source === 'npm' ? 'npm ' + saved.version : 'bundled') + ', opens in ' + (saved.launch === 'window' ? 'its own window' : 'debug mode'));
                 return { settings: saved };
             });
         } else if (req.method === 'GET' && urlPath === '/api/modules/versions') {
@@ -206,10 +241,11 @@ function createServer(opts) {
                 return { ok: true, modules: modulesView() };
             });
         } else if (req.method === 'POST' && urlPath === '/api/modules/pin') {
-            // { pin: the one until now, newPin }
+            // { pin: the one until now, newPin, key: the launcher's }
             p = readJson(req).then(function (body) {
                 requirePin(body);
                 if (!parentPin.set(body.newPin)) throw fail(400, 'A PIN has 4 digits');
+                launcherKey.remember(body.key);
                 injector.log('Parent PIN set');
                 return { modules: modulesView() };
             });
