@@ -96,8 +96,7 @@
                 title: function () { return t(wrong ? 'wrongTitle' : cheer ? 'rightNext' : 'quizTitle'); },
                 sub: function () {
                     if (wrong) return t('wrongSub', { n: wrong.ticks });
-                    var count = model.config().count;
-                    return count > 1 ? t('quizSubMany', { i: count - model.toGo() + 1, n: count }) : t('quizSub');
+                    return t(model.toGo() > 1 ? 'quizSubMany' : 'quizSub');
                 },
                 hint: t('quizHint'),
                 items: function () {
@@ -127,6 +126,8 @@
                 describe: function () {
                     var d = rows.describe();
                     var q = model.question();
+                    var count = model.config().count;
+                    if (count > 1) d.progress = { done: count - model.toGo(), count: count };
                     d.tiles = [];
                     for (var i = 0; i < q.choices.length; i++) {
                         var mark = !wrong ? '' : q.choices[i] === q.answer ? 'right' : i === wrong.index ? 'wrong' : '';

@@ -116,7 +116,7 @@ Set it up inside YouTube, with the same parent PIN: press the **YELLOW** button 
 | Setting | What it does |
 | --- | --- |
 | A question after every | 5/10/15/20/30/45 minutes of YouTube on screen (browsing included), counted from the last right answer. *Off* until you choose. The last minute is counted down in a card at the top left. |
-| Questions each time | 1/2/3/5/10 right answers before the video goes on; wrong ones do not count. 1 until you choose. Opening YouTube again keeps the count; the parent PIN skips all that are left. |
+| Questions each time | 1/2/3/5/10 right answers before the video goes on; wrong ones do not count. 1 until you choose. With more than one, a bar above the answers shows how many are done. Opening YouTube again keeps the count; the parent PIN skips all that are left. |
 | Difficulty | 1: + − up to 10 · 2: up to 20 · 3: up to 100 · 4: up to 100, and the times tables (× ÷) · 5: + − up to 1000, × ÷ two-digit numbers by one digit. |
 
 Next to Screen Time: no question comes up during an eye break, on the lock screen or while the last video may finish. Time spent on a question counts as viewing time for Screen Time's limits.

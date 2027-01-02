@@ -10,6 +10,8 @@ const { CHROME, WATCH_PAGE, runWith, openPage, noon, savedPin, screenTimeState, 
 
 const skip = !CHROME && 'no Chromium found';
 const PIN = [1, 2, 3, 4].map(KEY.d);
+// The parts of the progress bar: done, now, or '' for still to come.
+const BAR = '[].map.call(document.querySelectorAll("#ytmod-mathtube .ytmod-st-step"), function (e) { return e.className.replace(/ytmod-st-step ?|ytmod-st-/g, ""); })';
 const MODE = 'window.__ytmodMathTube && window.__ytmodMathTube.view().mode';
 const ST_MODE = 'window.__ytmodScreenTime.view().mode';
 const PAUSED = 'document.getElementById("v").paused';
@@ -54,6 +56,7 @@ test('Math Tube: counts down, stops the video, asks again after a wrong answer, 
     assert.strictEqual(await page.evaluate(math('title')), 'Math time!');
     assert.strictEqual(await page.evaluate('document.querySelectorAll("#ytmod-mathtube .ytmod-st-hero svg rect").length'), 8, 'headed by the calculator');
     assert.strictEqual(await page.evaluate(math('timer')), null, 'the countdown card is gone');
+    assert.deepStrictEqual(await page.evaluate(BAR), [], 'no progress bar for a single question');
     const first = await quiz(page);
     // BACK and the like are no way out.
     await page.key(KEY.ESC, KEY.A, KEY.UP);
@@ -112,18 +115,20 @@ test('Math Tube: trying answers during "Not quite!" does nothing; a reload bring
 });
 
 test('Math Tube: with several questions each time the video goes on after the last one', { skip }, async (t) => {
-    const run = await runWith(t, '', { html: WATCH_PAGE, modules: { 'math-tube': mathState({ count: 2 }, { due: true }) }, clock: { scale: 1, base: noon() } });
+    const run = await runWith(t, '', { html: WATCH_PAGE, modules: { 'math-tube': mathState({ count: 3 }, { due: true, solved: 1 }) }, clock: { scale: 1, base: noon() } });
     if (!run) return;
     const page = await openPage(t, run.port);
     await page.until(MODE + ' === "quiz" && ' + PAUSED);
-    assert.strictEqual(await page.evaluate(math('sub')), 'Question 1 of 2. Pick the right answer.');
+    assert.strictEqual(await page.evaluate(math('sub')), 'Pick the right answer to get to the next one.');
+    assert.deepStrictEqual(await page.evaluate(BAR), ['done', 'now', ''], 'one was answered before YouTube was opened again');
     await page.key(KEY.DOWN);
     assert.strictEqual(await page.evaluate(FOCUS), 'Skip these questions');
     await page.key(KEY.UP);
     const first = await quiz(page);
     await reply(page, first, true);
     assert.strictEqual(await page.evaluate(math('title')), 'That\'s right! Next one:');
-    assert.strictEqual(await page.evaluate(math('sub')), 'Question 2 of 2. Pick the right answer.');
+    assert.strictEqual(await page.evaluate(math('sub')), 'Pick the right answer and the video goes on.');
+    assert.deepStrictEqual(await page.evaluate(BAR), ['done', 'done', 'now']);
     assert.deepStrictEqual(await page.evaluate('[' + MODE + ', ' + PAUSED + ']'), ['quiz', true]);
     const second = await quiz(page);
     assert.notStrictEqual(second.sum, first.sum);
