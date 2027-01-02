@@ -32,8 +32,9 @@ function start() {
     var store = storeLib.createStore(storeLib.findDataDir(tv.packageId()));
     var modStates = modstate.createModStates(store.dataDir);
     var parentPin = modstate.createParentPin(modStates, store.dataDir);
+    var launcherKey = modstate.createLauncherKey(store.dataDir, parentPin);
     var injector = createInjector({ tv: tv, store: store, modStates: modStates, parentPin: parentPin, bundledDir: bundledDir(), moduleClock: moduleClock() });
-    instance = createServer({ port: PORT, injector: injector, store: store, parentPin: parentPin, tv: tv, bundledDir: bundledDir() });
+    instance = createServer({ port: PORT, injector: injector, store: store, parentPin: parentPin, launcherKey: launcherKey, tv: tv, bundledDir: bundledDir() });
     instance.listen('127.0.0.1');
     injector.log(store.dataDir ? 'Settings folder: ' + store.dataDir : 'No writable data folder; settings will not persist');
 }

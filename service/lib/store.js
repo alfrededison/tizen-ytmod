@@ -11,9 +11,12 @@ var modulesLib = require('./modules');
 // source/version: where TizenTube comes from. modules: what else is injected
 // (see modules.js); the built-in ones are on unless a parent turns them off,
 // and do nothing until a parent sets them up inside YouTube.
+// launch: how YouTube is opened, 'debug' (relaunch over DevTools) or 'window'
+// (in a window of the app itself; see ui/ytwindow.js).
 var DEFAULTS = {
     source: 'bundled',
     version: 'latest',
+    launch: 'debug',
     modules: { custom: [] }
 };
 modulesLib.BUILT_IN.forEach(function (mod) { DEFAULTS.modules[mod.id] = { source: 'bundled', version: 'latest' }; });
@@ -66,9 +69,10 @@ function createStore(dataDir) {
     var file = dataDir ? path.join(dataDir, 'settings.json') : null;
 
     function sanitize(s) {
-        var out = { source: DEFAULTS.source, version: DEFAULTS.version, modules: sanitizeModules(s && s.modules) };
+        var out = { source: DEFAULTS.source, version: DEFAULTS.version, launch: DEFAULTS.launch, modules: sanitizeModules(s && s.modules) };
         if (s && (s.source === 'bundled' || s.source === 'npm')) out.source = s.source;
         if (s && isVersion(s.version)) out.version = s.version;
+        if (s && (s.launch === 'debug' || s.launch === 'window')) out.launch = s.launch;
         return out;
     }
 
@@ -91,6 +95,7 @@ function createStore(dataDir) {
             memory = sanitize({
                 source: s.source !== undefined ? s.source : cur.source,
                 version: s.version !== undefined ? s.version : cur.version,
+                launch: s.launch !== undefined ? s.launch : cur.launch,
                 modules: s.modules !== undefined ? s.modules : cur.modules
             });
             if (file) {

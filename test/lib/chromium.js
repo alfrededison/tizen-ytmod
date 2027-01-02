@@ -31,15 +31,15 @@ const CHROME = CANDIDATES.find((p) => fs.existsSync(p));
 // with that port once Chrome prints "DevTools listening on ws://...". Resolves
 // null (with Chrome's output) if it can't start, so the test is skipped
 // instead of failing on a CI runner where Chrome won't launch.
-// url: the page to start with.
-function launchChrome(t, url = 'about:blank') {
+// url: the page to start with. flags: more of Chrome's.
+function launchChrome(t, url = 'about:blank', flags = []) {
     const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'chrome-'));
     const chrome = spawn(CHROME, [
         '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage',
         '--no-first-run', '--no-default-browser-check', '--disable-extensions',
         '--lang=en-US', '--autoplay-policy=no-user-gesture-required',
         '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0',
-        `--user-data-dir=${profile}`, url
+        `--user-data-dir=${profile}`, ...flags, url
     ], { stdio: ['ignore', 'ignore', 'pipe'], detached: true });
     // Chrome's helper processes inherit the stderr pipe. Killing only the
     // browser can leave one of them holding it for minutes, and this process
@@ -144,10 +144,25 @@ async function runWith(t, scriptCode, opts = {}) {
     return { inj, port, modStates, parentPin };
 }
 
+// The launcher as it is on the TV, a local file, but talking to this port.
+function launcherUrl(apiPort) {
+    const ui = path.join(__dirname, '../../ui');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ui-'));
+    for (const f of fs.readdirSync(ui)) fs.copyFileSync(path.join(ui, f), path.join(dir, f));
+    const app = fs.readFileSync(path.join(ui, 'app.js'), 'utf8');
+    if (!app.includes('http://127.0.0.1:8094')) throw new Error('The address of the service is not in app.js');
+    fs.writeFileSync(path.join(dir, 'app.js'), app.replace('http://127.0.0.1:8094', 'http://127.0.0.1:' + apiPort));
+    return 'file://' + path.join(dir, 'index.html');
+}
+
 // A second DevTools client on the same page, to look at it and press keys.
 async function openPage(t, port) {
     const found = await cdp.findTarget(['127.0.0.1'], port, { timeoutMs: 5000 });
-    const client = new cdp.CdpClient(found.wsUrl);
+    return connectPage(t, found.wsUrl);
+}
+
+async function connectPage(t, wsUrl) {
+    const client = new cdp.CdpClient(wsUrl);
     await client.connect();
     t.after(() => client.close());
     const evaluate = async (expression) => {
@@ -156,6 +171,7 @@ async function openPage(t, port) {
         return r.result.value;
     };
     return {
+        client,
         evaluate,
         async until(expression, ms = 8000) {
             const end = Date.now() + ms;
@@ -207,4 +223,4 @@ function screenTimeState(config, extra) {
 
 const KEY = { ENTER: 13, ESC: 27, LEFT: 37, UP: 38, RIGHT: 39, DOWN: 40, A: 65, YELLOW: 405, d: (n) => 48 + n };
 
-module.exports = { CHROME, launchChrome, WATCH_PAGE, runWith, openPage, noon, savedPin, screenTimeState, KEY };
+module.exports = { CHROME, launchChrome, launcherUrl, WATCH_PAGE, startSite, runWith, openPage, connectPage, noon, savedPin, screenTimeState, KEY };

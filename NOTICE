@@ -15,6 +15,11 @@ This project is derived from, and builds on, work by Reis Can (reisxd):
       package signing and Samsung certificate requests (an optional
       build-time dependency of the build tools)
 
+Window mode (YouTube TV written into a window of the app) follows the
+technique of youtube-dummy (https://github.com/no-cover/youtube-dummy) and
+UltimatiumTube (https://github.com/advaithavinash/ultimatiumtube); no code of
+theirs is included.
+
 Thanks also to Apps2Samsung (https://github.com/Apps2Samsung/Apps2Samsung),
 which showed that Samsung TVs need a Samsung-issued certificate listing the
 TV's DUID.

@@ -36,6 +36,7 @@ Open **YT Mod**. A splash shows for 1.5 s, then YouTube opens with a short "YT M
   - **Latest from npm**: the newest `@foxreis/tizentube`, downloaded from the npm registry (tarball, sha512-verified) and cached on the TV.
   - **A specific version**: roll back to a release that worked when a new one breaks. Also cached.
   If npm can't be reached, it falls back to the cached copy, then to the bundled one, and the toast says so.
+  - **Open YouTube without restarting the app** (trial, off by default): see [Window mode](#window-mode-trial).
 - **If anything fails**, the app shows each step with ✓/✗ and the log instead of a blank screen: OK retries, GREEN opens the userscript source, RED the modules, BACK exits.
 
   <img src="docs/screenshots/could-not-start.png" width="480" alt="YT Mod could not start: Developer Mode has the wrong host IP; the launch steps and the log are listed below">
@@ -151,6 +152,26 @@ YT Mod UI ──POST /api/launch──▶ YT Mod service (127.0.0.1:8094)
 5. When YouTube is closed, DevTools disconnects and the service goes idle until the next launch.
 
 This is the same technique as TizenTube's standalone injector (GPL-3.0), rebuilt on tizen-toolbox's `sdb-core` with a bundled, pinned userscript. The local API only answers the app's own UI (127.0.0.1, no web origins).
+
+### Window mode (trial)
+
+The relaunch in debug mode is why the app opens twice. With *Open YouTube without restarting the app* on, it does not:
+
+1. The service only resolves the scripts and hands them to the UI. Developer Mode is not needed for this (installing the app still needs it).
+2. The UI fetches `https://www.youtube.com/tv`, opens a window of its own and writes the page into it, with one script first in `<head>`: it gives the window YouTube's address, then runs the modules and TizenTube.
+3. The UI stays behind that window and passes the states of Screen Time and Math Tube to the service as soon as they save them.
+4. When YouTube loads itself again, that page comes without the scripts. The UI is told when the page is left (and looks twice a second as well), closes the window and writes a new one at the same address, normally within a second or so.
+5. If the window cannot be opened or used, or Screen Time or Math Tube fails to start in it, the window is closed and the app relaunches in debug mode as before; the log says why. Anything that fails after that (one of the two while running, a custom module, TizenTube, which only starts once the page has a `<body>`) is logged and shown in a toast at most, and YouTube stays open.
+
+Things to know:
+
+- **Not tried on a TV yet**, only in desktop Chromium against the real YouTube TV page.
+- YouTube keeps the account and TizenTube's settings per way of opening, so expect to sign in and set up TizenTube once more. The parent PIN and what Screen Time and Math Tube keep (limits, used time) carry over.
+- With a parent PIN set, the launcher asks for it once before it opens YouTube this way (and again after YouTube's *Reset app*, if that removed the launcher's key), unless the PIN was set in the launcher or in YouTube opened this way. The service hands over the modules' states, which have the PIN's hash in them, and other apps on the TV can call the service too: the key tells the launcher from them. BACK opens YouTube through debug mode instead.
+- The page runs with the app's own rights instead of a website's. That goes for custom modules, but also for YouTube's own scripts and whatever they load: they can read files and sites as the app can, and reach the launcher and the app's local API.
+- In desktop Chromium, `location.reload()` in such a window makes the browser end the page (navigating to an address works). YouTube's code has such a call for a rare playback error; what a TV does with it is unknown.
+
+The technique is that of [youtube-dummy](https://github.com/no-cover/youtube-dummy) and [UltimatiumTube](https://github.com/advaithavinash/ultimatiumtube).
 
 ## Updating Screen Time and Math Tube
 

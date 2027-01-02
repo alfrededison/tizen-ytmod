@@ -5,7 +5,8 @@
  * Runs on its own (state in localStorage). Under YT Mod the service also sets
  * a host object, { api: 1, seed, launchId }, before the module's code and calls
  * the module's takeDirty() every few seconds, so the state also survives
- * YouTube's "Reset app".
+ * YouTube's "Reset app". A host that can be called (window mode) also has
+ * onSave(), so that it need not wait for its next look.
  */
 (function (ST) {
     'use strict';
@@ -105,6 +106,7 @@
             pinUnsaved = false;
             dirty = json;
             try { win.localStorage.setItem(o.storageKey, json); } catch (e2) { /* storage full or blocked */ }
+            if (host.onSave) try { host.onSave(); } catch (e3) { /* it still looks by itself */ }
         }
 
         // Has the service fetch the state now instead of within seconds, so that

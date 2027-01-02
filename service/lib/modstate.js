@@ -107,4 +107,38 @@ function createParentPin(modStates, dataDir, now) {
     return { record: record, has: function () { return pins().has(); }, verify: verify, set: set };
 }
 
-module.exports = { createModState: createModState, createModStates: createModStates, createParentPin: createParentPin };
+// Window mode hands the modules' states, PIN hash included, to the launcher over
+// the local API, which other apps on the TV can reach too. So once there is a
+// PIN, only the launcher that is known by its key gets them. Known is who knew
+// the PIN: entered it (pair), or set it (remember). Without a PIN there is
+// nothing to keep secret, and nobody is remembered: whoever asked last then may
+// be another app.
+function createLauncherKey(dataDir, parentPin) {
+    var file = dataDir ? path.join(dataDir, 'launcher-key.json') : null;    // only a hash of the key
+    var known = readObject(file);
+
+    function isKey(key) { return typeof key === 'string' && /^[0-9a-f]{32}$/.test(key); }
+
+    function remember(key) {
+        if (!isKey(key)) return;
+        known = { hash: base.sha256(key) };
+        writeFile(file, JSON.stringify(known));
+    }
+
+    function knows(key) {
+        if (!parentPin.has()) return true;
+        return isKey(key) && !!known && known.hash === base.sha256(key);
+    }
+
+    // Same answers as parentPin.verify().
+    function pair(key, pin) {
+        if (!isKey(key)) return { ok: false, status: 400, error: 'Not a launcher key' };
+        var r = parentPin.verify(pin);
+        if (r.ok && parentPin.has()) remember(key);
+        return r;
+    }
+
+    return { knows: knows, pair: pair, remember: remember };
+}
+
+module.exports = { createModState: createModState, createModStates: createModStates, createParentPin: createParentPin, createLauncherKey: createLauncherKey };
