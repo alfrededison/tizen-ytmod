@@ -12,6 +12,8 @@ const skip = !CHROME && 'no Chromium found';
 const PIN = [1, 2, 3, 4].map(KEY.d);
 // The parts of the progress bar: done, now, or '' for still to come.
 const BAR = '[].map.call(document.querySelectorAll("#ytmod-mathtube .ytmod-st-step"), function (e) { return e.className.replace(/ytmod-st-step ?|ytmod-st-/g, ""); })';
+// How many parts of it are moving.
+const BOUNCING = '[].filter.call(document.querySelectorAll("#ytmod-mathtube .ytmod-st-step"), function (e) { return e.getAnimations().length; }).length';
 const MODE = 'window.__ytmodMathTube && window.__ytmodMathTube.view().mode';
 const ST_MODE = 'window.__ytmodScreenTime.view().mode';
 const PAUSED = 'document.getElementById("v").paused';
@@ -37,11 +39,16 @@ async function quiz(page) {
     return q;
 }
 
-// Moves to the answer (or away from it) and presses OK.
-async function reply(page, q, right) {
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Longer than OK does nothing after a new question.
+const settled = () => sleep(800);
+
+// Moves to the answer (or away from it) and presses OK, `times` times.
+async function reply(page, q, right, times = 1) {
+    await settled();
     const to = right ? q.tiles.indexOf(q.answer) : q.tiles.findIndex((x) => x !== q.answer);
     const steps = Math.abs(to - q.focus);
-    await page.key(...Array(steps).fill(to > q.focus ? KEY.RIGHT : KEY.LEFT), KEY.ENTER);
+    await page.key(...Array(steps).fill(to > q.focus ? KEY.RIGHT : KEY.LEFT), ...Array(times).fill(KEY.ENTER));
 }
 
 test('Math Tube: counts down, stops the video, asks again after a wrong answer, and goes on after a right one', { skip }, async (t) => {
@@ -119,8 +126,13 @@ test('Math Tube: with several questions each time the video goes on after the la
     if (!run) return;
     const page = await openPage(t, run.port);
     await page.until(MODE + ' === "quiz" && ' + PAUSED);
-    assert.strictEqual(await page.evaluate(math('sub')), 'Pick the right answer to get to the next one.');
+    assert.strictEqual(await page.evaluate(math('sub')), 'Pick the right answer to fill up the bar.');
     assert.deepStrictEqual(await page.evaluate(BAR), ['done', 'now', ''], 'one was answered before YouTube was opened again');
+    const parts = await page.evaluate('[].map.call(document.querySelectorAll("#ytmod-mathtube .ytmod-st-step"), function (e) { var r = e.getBoundingClientRect(), s = getComputedStyle(e); return { w: r.width, h: r.height, color: s.backgroundColor, border: s.borderTopColor }; })');
+    for (const p of parts) assert.ok(p.w > 50 && p.h > 5, 'big enough to see: ' + JSON.stringify(p));
+    assert.notStrictEqual(parts[0].color, parts[1].color, 'a filled part looks different');
+    assert.notStrictEqual(parts[1].border, parts[2].border, 'and so does the current one');
+    assert.strictEqual(await page.evaluate(BOUNCING), 0, 'nothing was answered just now');
     await page.key(KEY.DOWN);
     assert.strictEqual(await page.evaluate(FOCUS), 'Skip these questions');
     await page.key(KEY.UP);
@@ -129,12 +141,58 @@ test('Math Tube: with several questions each time the video goes on after the la
     assert.strictEqual(await page.evaluate(math('title')), 'That\'s right! Next one:');
     assert.strictEqual(await page.evaluate(math('sub')), 'Pick the right answer and the video goes on.');
     assert.deepStrictEqual(await page.evaluate(BAR), ['done', 'done', 'now']);
+    assert.strictEqual(await page.evaluate(math('toast')), null, 'the video does not go on yet');
     assert.deepStrictEqual(await page.evaluate('[' + MODE + ', ' + PAUSED + ']'), ['quiz', true]);
     const second = await quiz(page);
     assert.notStrictEqual(second.sum, first.sum);
-    await reply(page, second, true);
+    // The full bar for a moment; keys pressed meanwhile are still ours.
+    await reply(page, second, true, 2);
+    assert.deepStrictEqual(await page.evaluate('[' + math('title') + ', ' + math('overlay .ytmod-st-big') + ', ' + math('right') + ', ' + PAUSED + ']'),
+        ['All done!', second.sum.replace('?', second.answer), second.answer, true]);
+    assert.deepStrictEqual(await page.evaluate(BAR), ['done', 'done', 'done']);
+    assert.strictEqual(JSON.parse(await page.evaluate('localStorage.getItem("ytmod.mathtube.v1")')).due, false, 'leaving now does not bring them back');
     await page.until(MODE + ' === "ok" && !' + PAUSED + ' && ' + math('title') + ' === null');
-    assert.strictEqual(await page.evaluate(math('toast')), 'That\'s right! On with the video.');
+    assert.deepStrictEqual(await page.evaluate('window.pageKeys'), []);
+});
+
+test('Math Tube: pressing OK twice does not answer the next question; the bar bounces on when the screen is drawn again', { skip }, async (t) => {
+    const run = await runWith(t, '', { html: WATCH_PAGE, modules: { 'math-tube': mathState({ count: 10 }, { due: true }) }, clock: { scale: 1, base: noon() } });
+    if (!run) return;
+    const page = await openPage(t, run.port);
+    await page.until(MODE + ' === "quiz" && ' + PAUSED);
+    const done = '(' + BAR + ').filter(function (x) { return x === "done"; }).length';
+    for (let i = 1; i <= 4; i++) {
+        await reply(page, await quiz(page), true, 2);
+        assert.deepStrictEqual(await page.evaluate('[' + math('title') + ', ' + done + ']'), ['That\'s right! Next one:', i]);
+    }
+    await reply(page, await quiz(page), true);
+    await page.key(KEY.DOWN);
+    assert.strictEqual(await page.evaluate(BOUNCING), 1);
+    await page.key(KEY.UP);
+
+    // Nor does a press that comes just as "Not quite!" ends.
+    await reply(page, await quiz(page), false);
+    await page.until(math('title') + ' === "Math time!"');
+    await page.key(KEY.ENTER);
+    assert.deepStrictEqual(await page.evaluate('[' + math('title') + ', ' + done + ']'), ['Math time!', 5]);
+});
+
+test('Math Tube: another difficulty leaves a wrong answer on the screen as it is; the hint follows YouTube\'s language', { skip }, async (t) => {
+    const run = await runWith(t, '', { html: WATCH_PAGE, modules: { 'math-tube': mathState({}, { due: true, wrongs: 1 }) }, clock: { scale: 1, base: noon() } });
+    if (!run) return;
+    const page = await openPage(t, run.port);
+    await page.until(math('title') + ' === "Math time!"', 12000);
+    const shown = '[' + math('title') + ', ' + math('overlay .ytmod-st-big') + ', ' + math('right') + ', ' + math('wrong') + ']';
+    await reply(page, await quiz(page), false);
+    const before = await page.evaluate(shown);
+    await page.key(KEY.YELLOW, ...PIN, KEY.DOWN, KEY.DOWN, KEY.RIGHT, KEY.ESC);
+    assert.strictEqual(JSON.parse(await page.evaluate('localStorage.getItem("ytmod.mathtube.v1")')).config.level, 3);
+    assert.deepStrictEqual(await page.evaluate(shown), before);
+    assert.strictEqual(before[0], 'Not quite!');
+
+    await page.evaluate('document.documentElement.lang = "vi"; 0');
+    await page.until(math('title') + ' === "Chưa đúng rồi!"');
+    assert.match(await page.evaluate(math('overlay')), /OK trả lời/);
 });
 
 const TITLES = '[' + screenTime('title') + ', ' + math('title') + ']';

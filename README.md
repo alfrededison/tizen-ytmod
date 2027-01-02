@@ -105,7 +105,7 @@ Things to know:
 
 ### Math Tube
 
-Stops YouTube every few minutes with a multiple-choice sum. The right answer starts the video again; after a wrong one the right answer is shown for 4 seconds and another sum comes, until one is right. A parent can ask for more than one right answer each time. Each further wrong answer in a row takes longer, 8, 16, then 30 seconds, so that working it out is quicker than guessing, unless a guess is lucky (one in four). Opening YouTube again before a right answer starts the wait over. The other ways out are the parent PIN and leaving YouTube, and the question is still there when YouTube is opened again.
+Stops YouTube every few minutes with a multiple-choice sum. The right answer starts the video again; after a wrong one the right answer is shown for 4 seconds and another sum comes, until one is right. Each further wrong answer in a row takes longer, 8, 16, then 30 seconds, so that working it out is quicker than guessing, unless a guess is lucky (one in four). A parent can ask for more than one right answer each time. Opening YouTube again before a right answer starts the wait over. The other ways out are the parent PIN and leaving YouTube, and the question is still there when YouTube is opened again.
 
 | The question | A wrong answer | Settings |
 | --- | --- | --- |

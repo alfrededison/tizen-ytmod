@@ -17,6 +17,7 @@
     var SVG = 'http://www.w3.org/2000/svg';
     var RIM = 2 * Math.PI * 43;     // the length of the buddy's rim, in its own units
     var INK = '#2a2545';
+    var FILL_MS = 500;              // how long a new part of the progress bar bounces
     // tone -> [rim, bells and border; the used-up part of the rim]
     var TONES = {
         calm: ['#2f8fff', '#d3e8ff'],
@@ -143,7 +144,8 @@
         var toastTimer = null;
         var overlay = null;
         var shown = null;       // JSON of what the overlay shows
-        var stepsDone = 0;      // how many steps the last progress bar had filled
+        var stepsDone = null;   // how many parts of the last progress bar were filled
+        var filledAt = 0;       // when one was added
 
         function el(tag, css, text) {
             var e = doc.createElement(tag);
@@ -325,6 +327,8 @@
         }
 
         // A bar of p.count parts: p.done of them filled, the next one outlined.
+        // Returns what makes the part that was just filled bounce, to be called
+        // once the bar is on the page.
         function drawProgress(card, p) {
             var line = el('div', 'display:flex;margin-top:3.4vh');
             line.className = 'ytmod-st-progress';
@@ -337,10 +341,15 @@
                 line.appendChild(part);
             }
             card.appendChild(line);
-            // The part that was just filled; not again each time the screen is drawn.
-            var fresh = p.done > stepsDone ? line.childNodes[p.done - 1] : null;
+            // Not for what was filled before the first bar was drawn.
+            if (stepsDone !== null && p.done > stepsDone) filledAt = Date.now();
             stepsDone = p.done;
-            return fresh;
+            return function () {
+                // Goes on where it was when the screen is drawn again meanwhile.
+                var gone = Date.now() - filledAt;
+                if (!p.done || gone < 0 || gone >= FILL_MS) return;
+                move(line.childNodes[p.done - 1], [{ transform: 'scale(1.1,1.9)' }, { transform: 'scale(1)' }], FILL_MS, { delay: -gone, easing: 'cubic-bezier(.3,1.6,.5,1)' });
+            };
         }
 
         // Answers to choose from, side by side. mark: 'right' | 'wrong' | ''.
@@ -445,7 +454,7 @@
                 sub.className = 'ytmod-st-sub';
                 head.appendChild(sub);
             }
-            var filled = d.progress ? drawProgress(card, d.progress) : null;
+            var bounce = d.progress ? drawProgress(card, d.progress) : null;
             if (d.tiles) drawTiles(card, d);
             if (d.type === 'pin') drawPin(card, d); else drawMenu(card, d);
             if (d.hint) card.appendChild(el('div', 'font-size:2.4vh;color:#8a8a8a;margin-top:3vh;' + (d.type === 'pin' ? 'text-align:center' : ''), d.hint));
@@ -453,7 +462,7 @@
             if (overlay && overlay.parentNode) overlay.parentNode.removeChild(overlay);
             overlay = next;
             root.appendChild(overlay);
-            if (filled) move(filled, [{ transform: 'scale(1.1,1.9)' }, { transform: 'scale(1)' }], 500, { easing: 'cubic-bezier(.3,1.6,.5,1)' });
+            if (bounce) bounce();
             shown = json;
         }
 

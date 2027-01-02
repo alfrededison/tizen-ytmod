@@ -10,9 +10,11 @@
             capSoon: 'Math time coming up!',
             quizTitle: 'Math time!',
             quizSub: 'Pick the right answer and the video goes on.',
-            quizSubMany: 'Pick the right answer to get to the next one.',
+            quizSubMany: 'Pick the right answer to fill up the bar.',
             right: 'That\'s right! On with the video.',
             rightNext: 'That\'s right! Next one:',
+            finished: 'All done!',
+            finishedSub: 'On with the video.',
             wrongTitle: 'Not quite!',
             wrongSub: 'Look at the right answer. The next sum comes in {n} s.',
             quizHint: '◀▶ choose · OK answer · ▼ more',
@@ -29,7 +31,7 @@
             level5: '5 · + − up to 1000, × ÷ two-digit numbers',
             nextIn: 'Next question in {n} min',
             noneComing: 'No questions are asked',
-            waiting: 'A question is waiting',
+            waiting: 'Waiting for an answer',
             entrySummary: 'A sum to solve every few minutes'
         },
         vi: {
@@ -42,6 +44,8 @@
             quizSubMany: 'Chọn đúng đáp án để sang câu tiếp nhé.',
             right: 'Đúng rồi! Xem tiếp thôi.',
             rightNext: 'Đúng rồi! Câu tiếp nào!',
+            finished: 'Xong hết rồi!',
+            finishedSub: 'Xem tiếp thôi.',
             wrongTitle: 'Chưa đúng rồi!',
             wrongSub: 'Xem đáp án đúng nhé. Câu tiếp theo sau {n} giây.',
             quizHint: '◀▶ chọn · OK trả lời · ▼ mục khác',
@@ -58,7 +62,7 @@
             level5: '5 · + − trong phạm vi 1000, nhân chia số có hai chữ số',
             nextIn: 'Câu tiếp theo sau {n} phút',
             noneComing: 'Đang không hỏi toán',
-            waiting: 'Đang có một câu chờ trả lời',
+            waiting: 'Đang chờ trả lời câu hỏi',
             entrySummary: 'Cứ vài phút làm một phép toán'
         }
     };

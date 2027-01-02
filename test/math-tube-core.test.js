@@ -164,6 +164,19 @@ test('several questions each time: the video waits for that many right answers, 
     assert.deepStrictEqual([m.tick(end, WATCHING).mode, m.toGo()], ['ok', 3]);
 });
 
+test('no sum comes twice among the questions of one time', () => {
+    for (const level of core.LEVEL) for (let n = 0; n < 200; n++) {
+        const m = core.create({ state: { due: true, config: { every: 5, count: 10, level } }, random: seeded(n * 31 + level) });
+        const sums = new Set();
+        for (let i = 0; i < 10; i++) {
+            const q = m.question();
+            sums.add(`${q.a} ${q.op} ${q.b}`);
+            m.answer(right(m), T0);
+        }
+        assert.strictEqual(sums.size, 10, `level ${level}`);
+    }
+});
+
 test('settings: stepping through smaller counts does not end the questions that are up', () => {
     const m = make({ every: 5, count: 5 });
     const at = run(m, T0, 300).end;

@@ -28,6 +28,8 @@
     var COUNT = [1, 2, 3, 5, 10];
     var LEVEL = [1, 2, 3, 4, 5];
     var CHOICES = 4;
+    // How many of the last sums are not asked again. The easiest level has 99.
+    var NO_REPEAT = 20;
     // Seconds until the next question after the first wrong answer, the second
     // in a row, ...: time to read the right one, and no fun for who just guesses.
     var WAIT = [4, 8, 16, 30];
@@ -141,6 +143,7 @@
         var lastTick = 0;
         var event = false;
         var current = null;
+        var asked = [];         // the last sums, `current` included
 
         function touch(now) {
             s.savedAt = now;
@@ -178,10 +181,15 @@
             return { mode: 'quiz', dueInSec: 0 };
         }
 
-        // Another one than the last.
+        function wasAsked(q) {
+            for (var i = 0; i < asked.length; i++) if (sameSum(asked[i], q)) return true;
+            return false;
+        }
+
         function nextQuestion() {
-            var last = current;
-            do { current = makeQuestion(s.config.level, random); } while (last && sameSum(last, current));
+            do { current = makeQuestion(s.config.level, random); } while (wasAsked(current));
+            asked.push(current);
+            if (asked.length > NO_REPEAT) asked.shift();
         }
 
         function question() {

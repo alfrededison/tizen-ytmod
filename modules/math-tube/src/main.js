@@ -14,6 +14,11 @@
 
     var STORAGE_KEY = 'ytmod.mathtube.v1';
     var SAVE_EVERY_TICKS = 30;
+    // OK does nothing this long after a new question takes the place of another:
+    // a second press meant for the last one would answer it unread.
+    var SETTLE_MS = 700;
+    // How long the full progress bar is shown before the video goes on.
+    var FINISH_MS = 1200;
     // The other built-in module, modules/screentime.
     var SCREEN_TIME = '__ytmodScreenTime';
 
@@ -42,11 +47,15 @@
         shell.use(model);
 
         var view = { mode: 'off', dueInSec: null };
-        // { index, ticks: seconds left } while a wrong answer is shown, with the
-        // right one next to it. Reopening YouTube starts the wait over, with some
-        // other sum solved: which one it was is not saved. One more, because the
-        // first step comes at once.
-        var wrong = model.waitSec() ? { index: -1, ticks: model.waitSec() + 1 } : null;
+        // { q: the question, index, ticks: seconds left } while a wrong answer is
+        // shown, with the right one next to it. Reopening YouTube starts the wait
+        // over, with some other sum solved: which one it was is not saved. One
+        // more, because the first step comes at once.
+        var wrong = model.waitSec() ? { q: model.question(), index: -1, ticks: model.waitSec() + 1 } : null;
+        // { q: the question } after the last right answer of several, while the
+        // full bar is shown. The model is done with them by then.
+        var finished = null;
+        var settling = null;    // the timer of SETTLE_MS
         var pausedByUs = false;
         var ticks = 0;
 
@@ -79,9 +88,26 @@
             }));
         }
 
+        function settle() {
+            win.clearTimeout(settling);
+            settling = win.setTimeout(function () { settling = null; }, SETTLE_MS);
+        }
+
+        function finish(q) {
+            finished = { q: q };
+            win.setTimeout(shell.guarded(function () {
+                finished = null;
+                shell.step();
+            }), FINISH_MS);
+        }
+
+        // The question on the screen. The model may have another one already:
+        // a parent can change the difficulty while a wrong answer is shown.
+        function shownQuestion() { return (wrong || finished || { q: model.question() }).q; }
+
         function sumText(q) {
             var sign = { '+': '+', '-': '−', '*': t('times'), '/': t('divided') }[q.op];
-            return q.a + ' ' + sign + ' ' + q.b + ' = ' + (wrong ? q.answer : '?');
+            return q.a + ' ' + sign + ' ' + q.b + ' = ' + (wrong || finished ? q.answer : '?');
         }
 
         // The answers in a line, and the rows below it.
@@ -91,17 +117,16 @@
             var cheer = false;      // the last answer was right, and there is another question
             var rows = shell.menu({
                 hero: function () {
-                    return { tone: wrong ? 'soon' : 'calm', mood: wrong ? 'hurry' : 'happy', frac: 1, big: sumText(model.question()) };
+                    return { tone: wrong ? 'soon' : 'calm', mood: wrong ? 'hurry' : 'happy', frac: 1, big: sumText(shownQuestion()) };
                 },
-                title: function () { return t(wrong ? 'wrongTitle' : cheer ? 'rightNext' : 'quizTitle'); },
+                title: function () { return t(wrong ? 'wrongTitle' : finished ? 'finished' : cheer ? 'rightNext' : 'quizTitle'); },
                 sub: function () {
                     if (wrong) return t('wrongSub', { n: wrong.ticks });
-                    return t(model.toGo() > 1 ? 'quizSubMany' : 'quizSub');
+                    return t(finished ? 'finishedSub' : model.toGo() > 1 ? 'quizSubMany' : 'quizSub');
                 },
-                hint: t('quizHint'),
                 items: function () {
                     return [
-                        { label: t(model.toGo() > 1 ? 'skipMany' : 'skip'), value: t('parentPin'), run: function () { shell.askPin(function () { model.skip(now()); shell.commit(); }); } },
+                        { label: t(model.toGo() > 1 && !finished ? 'skipMany' : 'skip'), value: t('parentPin'), run: function () { shell.askPin(function () { model.skip(now()); shell.commit(); }); } },
                         { label: t('settings'), value: t('parentPin'), run: shell.openSettings },
                         { label: t('exit'), run: function () { shell.save(); yt.exitApp(win); } }
                     ];
@@ -109,28 +134,36 @@
             });
 
             function pick() {
-                if (wrong) return;
+                if (wrong || settling) return;
+                var q = model.question();
                 var last = model.toGo() === 1;
                 cheer = model.answer(tile, now());
-                if (cheer) {
-                    shell.commit();
-                    // Behind this screen it would not be seen.
-                    if (last) shell.ui.toast(t('right'), 4000);
-                } else {
-                    wrong = { index: tile, ticks: model.waitSec() };
+                if (!cheer) {
+                    wrong = { q: q, index: tile, ticks: model.waitSec() };
                     shell.save();
+                } else if (!last) {
+                    settle();
+                    shell.commit();
+                } else if (model.config().count > 1) {
+                    finish(q);
+                    shell.commit();
+                } else {
+                    shell.commit();
+                    shell.ui.toast(t('right'), 4000);
                 }
             }
 
             return {
                 describe: function () {
                     var d = rows.describe();
-                    var q = model.question();
+                    var q = shownQuestion();
                     var count = model.config().count;
-                    if (count > 1) d.progress = { done: count - model.toGo(), count: count };
+                    if (count > 1) d.progress = { done: finished ? count : count - model.toGo(), count: count };
+                    // Here and not above: YouTube may set its language after this screen is made.
+                    d.hint = t('quizHint');
                     d.tiles = [];
                     for (var i = 0; i < q.choices.length; i++) {
-                        var mark = !wrong ? '' : q.choices[i] === q.answer ? 'right' : i === wrong.index ? 'wrong' : '';
+                        var mark = !wrong && !finished ? '' : q.choices[i] === q.answer ? 'right' : wrong && i === wrong.index ? 'wrong' : '';
                         d.tiles.push({ label: String(q.choices[i]), mark: mark });
                     }
                     d.tileFocus = onTiles ? tile : -1;
@@ -138,6 +171,7 @@
                     return d;
                 },
                 key: function (k) {
+                    if (finished) return;
                     if (!onTiles) {
                         if (k === 'up' && rows.focus === 0) onTiles = true;
                         else rows.key(k);
@@ -169,11 +203,12 @@
             if (wrong && --wrong.ticks <= 0) {
                 wrong = null;
                 model.nextQuestion();
+                settle();
             }
             if (view.mode === 'quiz') {
                 if (!shell.base()) shell.setBase(quizScreen());
                 enforce();
-            } else {
+            } else if (!finished) {
                 shell.setBase(null);
                 wrong = null;
                 // Not behind settings a parent has open, or under Screen Time's lock.
@@ -191,7 +226,7 @@
         // YouTube starts the next video on its own, and Screen Time the current
         // one after a break; keep it stopped while a question is up.
         function enforce() {
-            if (view.mode === 'quiz' && yt.pauseAll(doc)) pausedByUs = true;
+            if ((view.mode === 'quiz' || finished) && yt.pauseAll(doc)) pausedByUs = true;
         }
 
         // ---- start --------------------------------------------------------------------
