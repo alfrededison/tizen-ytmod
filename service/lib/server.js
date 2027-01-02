@@ -92,6 +92,10 @@ function createServer(opts) {
         checkPin(parentPin.verify(body && body.pin));
     }
 
+    function requireKnown(key) {
+        if (!launcherKey.knows(key)) throw fail(403, 'Enter the parent PIN to open YouTube in the app\'s own window', 'key');
+    }
+
     // r: the answer of parentPin.verify()
     function checkPin(r) {
         if (r.ok) return;
@@ -174,8 +178,10 @@ function createServer(opts) {
             p = readJson(req).then(function (body) {
                 // body.debug: window mode did not work out, use the other way.
                 if (store.get().launch === 'window' && !body.debug) {
-                    if (!launcherKey.knows(body.key)) throw fail(403, 'Enter the parent PIN to open YouTube in the app\'s own window', 'key');
+                    requireKnown(body.key);
                     return injector.prepare(true).then(function () {
+                        // Again: a PIN may have been set meanwhile.
+                        try { requireKnown(body.key); } catch (e) { injector.reset(); throw e; }
                         windowKey = body.key;
                         return { ok: true, exit: false, window: injector.windowLaunch() };
                     });
@@ -202,6 +208,8 @@ function createServer(opts) {
         } else if (req.method === 'POST' && urlPath === '/api/window/state') {
             // The state is JSON inside JSON, so its quotes take two characters.
             p = readJson(req, 160 * 1024).then(function (body) {
+                // A launch from before there was a PIN may be another app's.
+                requireKnown(windowKey);
                 var hadPin = parentPin.has();
                 injector.windowState(body);
                 // Just set in the window this launcher opened.

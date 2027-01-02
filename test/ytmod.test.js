@@ -904,6 +904,22 @@ test('window mode: only who knew the PIN when it was set or entered is known, no
     assert.strictEqual((await w.post('/api/modules/pin', { key: other, pin: '2580', newPin: '1470' })).status, 200);
     assert.deepStrictEqual([await launchStatus(other), await launchStatus(mine)], [200, 403]);
 
+    // A launch from before the PIN, which was then set in the launcher: it can
+    // neither bring a PIN of its own nor get at the real one.
+    const e = await setupWindowMode(t, tmpDir());
+    const early = (await e.post('/api/launch', { key: other })).body.window;
+    assert.strictEqual((await e.post('/api/modules/pin', { key: mine, newPin: '2580' })).status, 200);
+    const forged = JSON.stringify(stateWithPin('6666', { pinAt: Date.now() + 1e6 }));
+    const refused = await e.post('/api/window/state', { token: early.token, id: 'math-tube', state: forged });
+    assert.deepStrictEqual([refused.status, e.modStates['math-tube'].get(), e.parentPin.verify('2580').ok], [403, null, true]);
+
+    // A PIN that is set while the scripts are being resolved.
+    const r = await setupWindowMode(t, tmpDir());
+    const prepare = r.inj.prepare;
+    r.inj.prepare = (windowMode) => prepare(windowMode).then(() => { r.parentPin.set('2580'); });
+    const late = await r.post('/api/launch', { key: other });
+    assert.deepStrictEqual([late.status, late.body.code, late.body.window, r.inj.state.phase], [403, 'key', undefined, 'idle']);
+
     // A PIN set in debug mode: nobody here was part of it.
     const d = await setupWindowMode(t, tmpDir());
     await d.post('/api/window/pair', { key: other, pin: '' });
