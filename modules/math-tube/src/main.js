@@ -72,6 +72,7 @@
                 items: function () {
                     return [
                         shell.option('optEvery', 'every', core.EVERY, function (n) { return t('min', { n: n }); }),
+                        shell.option('optCount', 'count', core.COUNT, String),
                         shell.option('optLevel', 'level', core.LEVEL, function (n) { return t('level' + n); })
                     ];
                 }
@@ -87,16 +88,21 @@
         function quizScreen() {
             var tile = 0;
             var onTiles = true;
+            var cheer = false;      // the last answer was right, and there is another question
             var rows = shell.menu({
                 hero: function () {
                     return { tone: wrong ? 'soon' : 'calm', mood: wrong ? 'hurry' : 'happy', frac: 1, big: sumText(model.question()) };
                 },
-                title: function () { return t(wrong ? 'wrongTitle' : 'quizTitle'); },
-                sub: function () { return wrong ? t('wrongSub', { n: wrong.ticks }) : t('quizSub'); },
+                title: function () { return t(wrong ? 'wrongTitle' : cheer ? 'rightNext' : 'quizTitle'); },
+                sub: function () {
+                    if (wrong) return t('wrongSub', { n: wrong.ticks });
+                    var count = model.config().count;
+                    return count > 1 ? t('quizSubMany', { i: count - model.toGo() + 1, n: count }) : t('quizSub');
+                },
                 hint: t('quizHint'),
                 items: function () {
                     return [
-                        { label: t('skip'), value: t('parentPin'), run: function () { shell.askPin(function () { model.skip(now()); shell.commit(); }); } },
+                        { label: t(model.toGo() > 1 ? 'skipMany' : 'skip'), value: t('parentPin'), run: function () { shell.askPin(function () { model.skip(now()); shell.commit(); }); } },
                         { label: t('settings'), value: t('parentPin'), run: shell.openSettings },
                         { label: t('exit'), run: function () { shell.save(); yt.exitApp(win); } }
                     ];
@@ -105,9 +111,12 @@
 
             function pick() {
                 if (wrong) return;
-                if (model.answer(tile, now())) {
+                var last = model.toGo() === 1;
+                cheer = model.answer(tile, now());
+                if (cheer) {
                     shell.commit();
-                    shell.ui.toast(t('right'), 4000);
+                    // Behind this screen it would not be seen.
+                    if (last) shell.ui.toast(t('right'), 4000);
                 } else {
                     wrong = { index: tile, ticks: model.waitSec() };
                     shell.save();

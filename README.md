@@ -105,17 +105,18 @@ Things to know:
 
 ### Math Tube
 
-Stops YouTube every few minutes with a multiple-choice sum. The right answer starts the video again; after a wrong one the right answer is shown for 4 seconds and another sum comes, until one is right. Each further wrong answer in a row takes longer, 8, 16, then 30 seconds, so that working it out is quicker than guessing, unless a guess is lucky (one in four). Opening YouTube again before a right answer starts the wait over. The other ways out are the parent PIN and leaving YouTube, and the question is still there when YouTube is opened again.
+Stops YouTube every few minutes with a multiple-choice sum. The right answer starts the video again; after a wrong one the right answer is shown for 4 seconds and another sum comes, until one is right. A parent can ask for more than one right answer each time. Each further wrong answer in a row takes longer, 8, 16, then 30 seconds, so that working it out is quicker than guessing, unless a guess is lucky (one in four). Opening YouTube again before a right answer starts the wait over. The other ways out are the parent PIN and leaving YouTube, and the question is still there when YouTube is opened again.
 
 | The question | A wrong answer | Settings |
 | --- | --- | --- |
-| ![Math time! A sum with four answers to choose from](docs/screenshots/math-question.png) | ![Not quite! The right answer is marked, another sum is coming](docs/screenshots/math-wrong.png) | ![Math Tube settings: how often a question comes, and how hard](docs/screenshots/math-settings.png) |
+| ![Math time! A sum with four answers to choose from](docs/screenshots/math-question.png) | ![Not quite! The right answer is marked, another sum is coming](docs/screenshots/math-wrong.png) | ![Math Tube settings: how often questions come, how many, and how hard](docs/screenshots/math-settings.png) |
 
 Set it up inside YouTube, with the same parent PIN: press the **YELLOW** button and choose *Math Tube* from the list, or open YouTube's *Settings* and choose *Math Tube*. (Screen Time 0.3.1 and older, if you picked one of those from GitHub, know no list and open their own settings. They also keep a PIN of their own, and ask for a first one if they have none: the parent PIN, set or changed in the launcher or in the list, does not reach them. Once there is a parent PIN, one changed in such an old version counts only there, and going back to a newer version brings the parent PIN back. So with an old version, set its PIN as well.)
 
 | Setting | What it does |
 | --- | --- |
 | A question after every | 5/10/15/20/30/45 minutes of YouTube on screen (browsing included), counted from the last right answer. *Off* until you choose. The last minute is counted down in a card at the top left. |
+| Questions each time | 1/2/3/5/10 right answers before the video goes on; wrong ones do not count. 1 until you choose. Opening YouTube again keeps the count; the parent PIN skips all that are left. |
 | Difficulty | 1: + − up to 10 · 2: up to 20 · 3: up to 100 · 4: up to 100, and the times tables (× ÷) · 5: + − up to 1000, × ÷ two-digit numbers by one digit. |
 
 Next to Screen Time: no question comes up during an eye break, on the lock screen or while the last video may finish. Time spent on a question counts as viewing time for Screen Time's limits.

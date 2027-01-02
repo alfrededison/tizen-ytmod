@@ -6,10 +6,12 @@
  *
  *   off   not allowed to do anything yet: nothing is asked
  *   ok    watching; dueInSec is null when no question is coming
- *   quiz  a question is up until it is answered right (or a parent skips it)
+ *   quiz  questions are up until config.count of them are answered right (or a
+ *         parent skips them)
  *
- * That a question is due is part of the saved state, so closing YouTube is not
- * a way past it. Which question it is, is not saved.
+ * That a question is due, and how many were answered, is part of the saved
+ * state, so closing YouTube is not a way past it. Which question it is, is not
+ * saved.
  *
  * Plain ES5: this file is concatenated into the injected module and is also
  * required as-is by the Node tests.
@@ -23,6 +25,7 @@
     var oneOf = base.oneOf;
 
     var EVERY = [0, 5, 10, 15, 20, 30, 45];
+    var COUNT = [1, 2, 3, 5, 10];
     var LEVEL = [1, 2, 3, 4, 5];
     var CHOICES = 4;
     // Seconds until the next question after the first wrong answer, the second
@@ -109,19 +112,22 @@
         var s = {
             v: 1,
             savedAt: 0,
-            config: { every: 0, level: 2 },
+            config: { every: 0, count: 1, level: 2 },
             sinceSec: 0,        // viewing time since the last question
             due: false,
+            solved: 0,          // right answers since it is due
             wrongs: 0,          // wrong answers in a row
             hints: 0            // how often the "press YELLOW" hint was shown
         };
         if (!x || typeof x !== 'object') return s;
         var c = x.config || {};
         s.config.every = oneOf(EVERY, c.every, s.config.every);
+        s.config.count = oneOf(COUNT, c.count, s.config.count);
         s.config.level = oneOf(LEVEL, c.level, s.config.level);
         s.savedAt = num(x.savedAt);
         s.sinceSec = num(x.sinceSec);
         s.due = x.due === true && s.config.every > 0;
+        s.solved = s.due ? Math.floor(num(x.solved)) : 0;
         s.wrongs = Math.floor(num(x.wrongs));
         s.hints = num(x.hints);
         return s;
@@ -145,6 +151,7 @@
         function startOver(now) {
             s.due = false;
             s.sinceSec = 0;
+            s.solved = 0;
             s.wrongs = 0;
             touch(now);
         }
@@ -182,9 +189,13 @@
             return current;
         }
 
-        // Whether choice `index` of question() is right; then the video may go
-        // on. After a wrong one the question stays until nextQuestion(), which is
-        // for waitSec() later.
+        // Right answers still needed. At least one: a parent stepping through
+        // smaller counts must not end the questions that way.
+        function toGo() { return Math.max(1, s.config.count - s.solved); }
+
+        // Whether choice `index` of question() is right; then the next question
+        // is there, or after the last one the video may go on. After a wrong one
+        // the question stays until nextQuestion(), which is for waitSec() later.
         function answer(index, now) {
             var q = question();
             if (q.choices[index] !== q.answer) {
@@ -192,12 +203,19 @@
                 touch(now);
                 return false;
             }
-            startOver(now);
+            if (toGo() === 1) {
+                startOver(now);
+                return true;
+            }
+            s.solved++;
+            s.wrongs = 0;
+            nextQuestion();
+            touch(now);
             return true;
         }
 
         function setConfig(patch, now) {
-            var merged = { every: s.config.every, level: s.config.level };
+            var merged = { every: s.config.every, count: s.config.count, level: s.config.level };
             for (var k in patch) merged[k] = patch[k];
             var before = s.config;
             s.config = sanitize({ config: merged }).config;
@@ -213,6 +231,7 @@
             question: question,
             nextQuestion: nextQuestion,
             answer: answer,
+            toGo: toGo,
             waitSec: function () { return WAIT[Math.min(s.wrongs, WAIT.length) - 1] || 0; },
             // Viewing time until the next question, also while it stands still;
             // null when none is coming.
@@ -229,5 +248,5 @@
         };
     }
 
-    MT.core = { create: create, sanitize: sanitize, makeQuestion: makeQuestion, EVERY: EVERY, LEVEL: LEVEL };
+    MT.core = { create: create, sanitize: sanitize, makeQuestion: makeQuestion, EVERY: EVERY, COUNT: COUNT, LEVEL: LEVEL };
 })(typeof __ST !== 'undefined' ? __ST : module.exports);

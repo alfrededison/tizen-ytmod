@@ -111,6 +111,27 @@ test('Math Tube: trying answers during "Not quite!" does nothing; a reload bring
     await page.until(MODE + ' === "ok" && ' + math('title') + ' === null && !' + PAUSED);
 });
 
+test('Math Tube: with several questions each time the video goes on after the last one', { skip }, async (t) => {
+    const run = await runWith(t, '', { html: WATCH_PAGE, modules: { 'math-tube': mathState({ count: 2 }, { due: true }) }, clock: { scale: 1, base: noon() } });
+    if (!run) return;
+    const page = await openPage(t, run.port);
+    await page.until(MODE + ' === "quiz" && ' + PAUSED);
+    assert.strictEqual(await page.evaluate(math('sub')), 'Question 1 of 2. Pick the right answer.');
+    await page.key(KEY.DOWN);
+    assert.strictEqual(await page.evaluate(FOCUS), 'Skip these questions');
+    await page.key(KEY.UP);
+    const first = await quiz(page);
+    await reply(page, first, true);
+    assert.strictEqual(await page.evaluate(math('title')), 'That\'s right! Next one:');
+    assert.strictEqual(await page.evaluate(math('sub')), 'Question 2 of 2. Pick the right answer.');
+    assert.deepStrictEqual(await page.evaluate('[' + MODE + ', ' + PAUSED + ']'), ['quiz', true]);
+    const second = await quiz(page);
+    assert.notStrictEqual(second.sum, first.sum);
+    await reply(page, second, true);
+    await page.until(MODE + ' === "ok" && !' + PAUSED + ' && ' + math('title') + ' === null');
+    assert.strictEqual(await page.evaluate(math('toast')), 'That\'s right! On with the video.');
+});
+
 const TITLES = '[' + screenTime('title') + ', ' + math('title') + ']';
 const rowsOf = (root) => '[].map.call(document.querySelectorAll("#ytmod-' + root + ' .ytmod-st-item"), function (e) { return [].map.call(e.children, function (c) { return c.textContent; }).filter(Boolean).join(": "); })';
 const NEW_PIN = [9, 8, 7, 6].map(KEY.d);
@@ -156,12 +177,12 @@ test('Math Tube alone: YELLOW lists it and the parent PIN; without one, choosing
     assert.match(await page.evaluate(math('sub')), /^No questions are asked · v\d/);
     await page.key(KEY.ENTER);
     assert.match(await page.evaluate(math('sub')), /^Next question in 5 min/);
-    await page.key(KEY.DOWN, KEY.RIGHT);
-    assert.deepStrictEqual(await page.evaluate(rowsOf('mathtube')), ['A question after every: 5 min', 'Difficulty: 3 · + − up to 100'], 'no PIN in here');
+    await page.key(KEY.DOWN, KEY.RIGHT, KEY.DOWN, KEY.RIGHT);
+    assert.deepStrictEqual(await page.evaluate(rowsOf('mathtube')), ['A question after every: 5 min', 'Questions each time: 2', 'Difficulty: 3 · + − up to 100'], 'no PIN in here');
     await page.key(KEY.ESC);
     assert.strictEqual(await page.evaluate(math('title')), null);
     const saved = JSON.parse(await page.evaluate('localStorage.getItem("ytmod.mathtube.v1")'));
-    assert.deepStrictEqual(saved.config, { every: 5, level: 3 });
+    assert.deepStrictEqual(saved.config, { every: 5, count: 2, level: 3 });
 });
 
 test('Math Tube alone: a PIN changed elsewhere since counts, and wrong tries count together with the launcher\'s', { skip }, async (t) => {
