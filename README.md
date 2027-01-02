@@ -109,7 +109,7 @@ Stops YouTube every few minutes with a multiple-choice sum. The right answer sta
 
 | The question | A wrong answer | Settings |
 | --- | --- | --- |
-| ![Math time! A sum with four answers to choose from](docs/screenshots/math-question.png) | ![Not quite! The right answer is marked, another sum is coming](docs/screenshots/math-wrong.png) | ![Math Tube settings: how often questions come, how many, and how hard](docs/screenshots/math-settings.png) |
+| ![Math time! A sum with four answers to choose from, and a bar showing two of five questions done](docs/screenshots/math-question.png) | ![Not quite! The right answer is marked, another sum is coming](docs/screenshots/math-wrong.png) | ![Math Tube settings: how often questions come, how many, and how hard](docs/screenshots/math-settings.png) |
 
 Set it up inside YouTube, with the same parent PIN: press the **YELLOW** button and choose *Math Tube* from the list, or open YouTube's *Settings* and choose *Math Tube*. (Screen Time 0.3.1 and older, if you picked one of those from GitHub, know no list and open their own settings. They also keep a PIN of their own, and ask for a first one if they have none: the parent PIN, set or changed in the launcher or in the list, does not reach them. Once there is a parent PIN, one changed in such an old version counts only there, and going back to a newer version brings the parent PIN back. So with an old version, set its PIN as well.)
 
